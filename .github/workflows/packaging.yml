@@ -40,7 +40,7 @@ jobs:
 
           assert ".venv-wheel" in lhotse.__file__
           assert lhotse.__version__ == importlib.metadata.version("lhotse")
-          for name in ("torchaudio", "torchcodec", "lilcom", "dill", "h5py", "webdataset"):
+          for name in ("torchaudio", "torchcodec", "lilcom", "dill", "h5py"):
               assert importlib.util.find_spec(name) is None, name
           audio = lhotse.Recording.from_file("test/fixtures/mono_c0.wav").load_audio()
           assert audio.shape == (1, 4000)

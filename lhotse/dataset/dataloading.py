@@ -35,8 +35,8 @@ def make_worker_init_fn(
 
     * sets the random seeds differently for each worker and node, which helps with
         avoiding duplication in randomized data augmentation techniques.
-    * sets environment variables that help WebDataset detect it's inside multi-GPU (DDP)
-        training, so that it correctly de-duplicates the data across nodes.
+    * sets environment variables that let sharded readers partition data across
+        distributed training ranks.
     """
     return partial(
         worker_init_fn,
@@ -71,9 +71,8 @@ def worker_init_fn(
         rank is not None and world_size is not None
     ), f"Both args must be not None: rank={rank}, world_size={world_size}"
 
-    # This sets the rank/world_size info for WebDataset to read it in worker subprocesses.
-    # If we didn't do it, WebDataset will "think" this is always single-node training,
-    # because DataLoader workers did not initialize torch.distributed.
+    # DataLoader workers do not initialize torch.distributed. Pass the rank and
+    # world size through the environment so readers can partition data there.
     os.environ["RANK"] = str(rank)
     os.environ["WORLD_SIZE"] = str(world_size)
     # Signal that worker-level partition is active for indexed lazy iterators

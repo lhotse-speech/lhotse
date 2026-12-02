@@ -85,7 +85,7 @@ class BucketingSampler(CutSampler):
             raise ValueError(
                 "BucketingSampler does not support working with lazy CutSet (e.g., "
                 "those opened with 'load_manifest_lazy', 'CutSet.from_jsonl_lazy', or "
-                "'CutSet.from_webdataset'). "
+                "'CutSet.from_shar'). "
                 "Please use lhotse.dataset.DynamicBucketingSampler instead."
             )
 

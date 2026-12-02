@@ -10,7 +10,6 @@ from lhotse import CutSet
 from lhotse.cut.set import LazyCutMixer
 from lhotse.dataset.iterable_dataset import IterableDatasetWrapper
 from lhotse.dataset.sampling.dynamic_bucketing import DynamicBucketingSampler
-from lhotse.dataset.webdataset import LazyWebdatasetIterator, export_to_webdataset
 from lhotse.hf import LazyHFDatasetIterator
 from lhotse.index_pack import (
     IndexPackCollectionSpec,
@@ -38,7 +37,7 @@ from lhotse.packed_lazy import LazyPackedManifestIterator
 from lhotse.shar.readers.indexed import LazyIndexedSharIterator
 from lhotse.shar.readers.lazy import LazySharIterator
 from lhotse.testing.dummies import DummyManifest
-from lhotse.utils import fastcopy, is_module_available
+from lhotse.utils import fastcopy
 
 try:
     from torchdata.stateful_dataloader import StatefulDataLoader
@@ -99,27 +98,12 @@ def iterator_node_sources(tmp_path) -> Dict[str, Path]:
     packed = tmp_path / "cuts.idxpack"
     write_index_pack(packed, [packed_spec])
 
-    webdataset_tar = tmp_path / "cuts.tar"
-    if is_module_available("webdataset"):
-        base_cut = CutSet.from_file("test/fixtures/libri/cuts.json")[0]
-        webdataset_cuts = CutSet.from_cuts(
-            [fastcopy(base_cut, id=f"{base_cut.id}-wds-{idx}") for idx in range(16)]
-        )
-        export_to_webdataset(
-            webdataset_cuts,
-            output_path=str(webdataset_tar),
-            load_audio=False,
-            load_features=False,
-            load_custom=False,
-        )
-
     return {
         "cuts_a": cuts_a,
         "cuts_b": cuts_b,
         "noise": noise,
         "shar_0": shar_0,
         "shar_1": shar_1,
-        "webdataset_tar": webdataset_tar,
         "packed": packed,
     }
 
@@ -252,11 +236,6 @@ def _build_lazy_iterator_chain_over_indexed_shar(sources: Dict[str, Path]) -> Cu
     )
 
 
-def _build_lazy_webdataset_iterator(sources: Dict[str, Path]) -> CutSet:
-    pytest.importorskip("webdataset")
-    return CutSet(LazyWebdatasetIterator(str(sources["webdataset_tar"])))
-
-
 def _build_lazy_hf_dataset_iterator(_: Dict[str, Path]) -> CutSet:
     pytest.importorskip("datasets")
 
@@ -325,11 +304,6 @@ STREAMING_E2E_CASES = [
     ),
     pytest.param("LazySharIterator", _build_lazy_shar_iterator, id="LazySharIterator"),
     pytest.param(
-        "LazyWebdatasetIterator",
-        _build_lazy_webdataset_iterator,
-        id="LazyWebdatasetIterator",
-    ),
-    pytest.param(
         "LazyHFDatasetIterator",
         _build_lazy_hf_dataset_iterator,
         id="LazyHFDatasetIterator",
@@ -353,7 +327,6 @@ def _all_iterator_node_names():
         "lhotse.cut.set",
         "lhotse.shar.readers.lazy",
         "lhotse.shar.readers.indexed",
-        "lhotse.dataset.webdataset",
         "lhotse.hf",
     ):
         importlib.import_module(module_name)

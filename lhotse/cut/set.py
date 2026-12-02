@@ -18,6 +18,7 @@ from typing import (
     Iterable,
     List,
     Literal,
+    NoReturn,
     Optional,
     Sequence,
     Set,
@@ -433,52 +434,14 @@ class CutSet(Serializable, AlgorithmMixin):
     @staticmethod
     def from_webdataset(
         path: Union[Pathlike, Sequence[Pathlike]], **wds_kwargs
-    ) -> "CutSet":
-        """
-        Provides the ability to read Lhotse objects from a WebDataset tarball (or a
-        collection of them, i.e., shards) sequentially, without reading the full contents
-        into memory. It also supports passing a list of paths, or WebDataset-style pipes.
-
-        CutSets stored in this format are potentially much faster to read from due to
-        sequential I/O (we observed speedups of 50-100x vs random-read mechanisms).
-
-        Since this mode does not support random access reads, some methods of CutSet
-        might not work properly (e.g. ``len()``).
-
-        The behaviour of the underlying ``WebDataset`` instance can be customized by
-        providing its kwargs directly to the constructor of this class. For details,
-        see :func:`lhotse.dataset.webdataset.mini_webdataset` documentation.
-
-        **Examples**
-
-        Read manifests and data from a single tarball::
-
-            >>> cuts = CutSet.from_webdataset("data/cuts-train.tar")
-
-        Read manifests and data from a multiple tarball shards::
-
-            >>> cuts = CutSet.from_webdataset("data/shard-{000000..004126}.tar")
-            >>> # alternatively
-            >>> cuts = CutSet.from_webdataset(["data/shard-000000.tar", "data/shard-000001.tar", ...])
-
-        Read manifests and data from shards in cloud storage (here AWS S3 via AWS CLI)::
-
-            >>> cuts = CutSet.from_webdataset("pipe:aws s3 cp data/shard-{000000..004126}.tar -")
-
-        Read manifests and data from shards which are split between PyTorch DistributeDataParallel
-        nodes and dataloading workers, with shard-level shuffling enabled::
-
-            >>> cuts = CutSet.from_webdataset(
-            ...     "data/shard-{000000..004126}.tar",
-            ...     split_by_worker=True,
-            ...     split_by_node=True,
-            ...     shuffle_shards=True,
-            ... )
-
-        """
-        from lhotse.dataset.webdataset import LazyWebdatasetIterator
-
-        return CutSet(cuts=LazyWebdatasetIterator(path, **wds_kwargs))
+    ) -> NoReturn:
+        """Report the removal of WebDataset support and point to Lhotse Shar."""
+        raise RuntimeError(
+            "Lhotse WebDataset support was removed in Lhotse 2.0 because reading "
+            "its shards relied on unsafe pickle deserialization. "
+            "We suggest migrating to Lhotse Shar format. "
+            "See https://lhotse.readthedocs.io/en/latest/api.html#lhotse-shar-sequential-storage"
+        )
 
     @staticmethod
     def from_shar(

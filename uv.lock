@@ -2375,7 +2375,6 @@ all = [
     { name = "sphinx-click" },
     { name = "sphinx-rtd-theme" },
     { name = "torchdata" },
-    { name = "webdataset" },
 ]
 checkpoint = [
     { name = "torchdata" },
@@ -2408,7 +2407,6 @@ dev = [
     { name = "sphinx-click" },
     { name = "sphinx-rtd-theme" },
     { name = "torchdata" },
-    { name = "webdataset" },
 ]
 dill = [
     { name = "dill", version = "0.4.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.15'" },
@@ -2456,14 +2454,11 @@ tests = [
     { name = "pytest-xdist" },
     { name = "torchdata" },
 ]
-webdataset = [
-    { name = "webdataset" },
-]
 
 [package.dev-dependencies]
 ci = [
     { name = "kaldi-native-io" },
-    { name = "lhotse", extra = ["aistore", "dill", "h5py", "orjson", "pillow", "webdataset"] },
+    { name = "lhotse", extra = ["aistore", "dill", "h5py", "orjson", "pillow"] },
     { name = "multi-storage-client", version = "0.16.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.15'" },
     { name = "multi-storage-client", version = "1.4.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.15'" },
     { name = "nara-wpe" },
@@ -2520,7 +2515,7 @@ requires-dist = [
     { name = "kaldifeat", marker = "extra == 'kaldi'" },
     { name = "lhotse", extras = ["checkpoint", "lilcom"], marker = "extra == 'tests'" },
     { name = "lhotse", extras = ["dev"], marker = "extra == 'all'" },
-    { name = "lhotse", extras = ["dill", "docs", "orjson", "pillow", "tests", "webdataset"], marker = "extra == 'dev'" },
+    { name = "lhotse", extras = ["dill", "docs", "orjson", "pillow", "tests"], marker = "extra == 'dev'" },
     { name = "lilcom", marker = "extra == 'lilcom'", specifier = ">=1.1.0" },
     { name = "matplotlib", marker = "extra == 'dev'" },
     { name = "numpy", specifier = ">=1.18.1" },
@@ -2544,14 +2539,13 @@ requires-dist = [
     { name = "torch", marker = "sys_platform == 'linux'", index = "https://download.pytorch.org/whl/cpu" },
     { name = "torchdata", marker = "extra == 'checkpoint'" },
     { name = "tqdm" },
-    { name = "webdataset", marker = "extra == 'webdataset'", specifier = ">=1.0.2,<2" },
 ]
-provides-extras = ["aistore", "checkpoint", "dill", "gzip", "h5py", "kaldi", "lilcom", "orjson", "pillow", "webdataset", "docs", "tests", "dev", "all"]
+provides-extras = ["aistore", "checkpoint", "dill", "gzip", "h5py", "kaldi", "lilcom", "orjson", "pillow", "docs", "tests", "dev", "all"]
 
 [package.metadata.requires-dev]
 ci = [
     { name = "kaldi-native-io", specifier = ">=1.23.0" },
-    { name = "lhotse", extras = ["aistore", "dill", "h5py", "orjson", "pillow", "webdataset"] },
+    { name = "lhotse", extras = ["aistore", "dill", "h5py", "orjson", "pillow"] },
     { name = "multi-storage-client", marker = "python_full_version < '3.15'", specifier = ">=1.3.1,<2" },
     { name = "multi-storage-client", marker = "python_full_version >= '3.15'", specifier = "==0.16.0" },
     { name = "nara-wpe" },
@@ -5521,21 +5515,6 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/1d/7a/eb316761ec35664ea5174709a68bbd3389de60d4a1ebab8808bfc264ed67/webcolors-25.10.0.tar.gz", hash = "sha256:62abae86504f66d0f6364c2a8520de4a0c47b80c03fc3a5f1815fedbef7c19bf", size = 53491, upload-time = "2025-10-31T07:51:03.977Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/e2/cc/e097523dd85c9cf5d354f78310927f1656c422bd7b2613b2db3e3f9a0f2c/webcolors-25.10.0-py3-none-any.whl", hash = "sha256:032c727334856fc0b968f63daa252a1ac93d33db2f5267756623c210e57a4f1d", size = 14905, upload-time = "2025-10-31T07:51:01.778Z" },
-]
-
-[[package]]
-name = "webdataset"
-version = "1.0.2"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "braceexpand" },
-    { name = "numpy", version = "2.2.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
-    { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
-    { name = "pyyaml" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/5a/3a/68800d92e065cf4750ebecf973b13979c0c929b439e1293012938862038d/webdataset-1.0.2.tar.gz", hash = "sha256:7f0498be827cfa46cc5430a58768a24e2c6a410676a61be1838f53d61afdaab4", size = 80090, upload-time = "2025-06-19T23:26:21.945Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/d9/00/aca6beb3658dab4ed3dbb41a78e6e7f31342e0b41d28088f205525751601/webdataset-1.0.2-py3-none-any.whl", hash = "sha256:3dbfced32b25c0d199c6b9787937b6f85742bc3c84f652c846893075c1c082d9", size = 74956, upload-time = "2025-06-19T23:26:20.354Z" },
 ]
 
 [[package]]

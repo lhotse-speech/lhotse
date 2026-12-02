@@ -87,7 +87,7 @@ class StatelessSampler(torch.utils.data.Sampler, Dillable):
 
     .. note:: This sampler works only with uncompressed jsonl manifests, as it creates extra index files
      with line byte offsets to quickly find and sample JSON lines.
-     This means this sampler will not work with Webdataset and Lhotse Shar data format.
+     This means this sampler will not work with the Lhotse Shar format.
 
     :param cuts_paths: Path, or list of paths, or list of tuples of (path, scale) to cutset files.
     :param index_path: Path to a file that contains the index of all cutsets and their line count
