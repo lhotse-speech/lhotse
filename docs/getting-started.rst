@@ -43,8 +43,6 @@ and data requirements:
 
 * `Transforming data with Cuts <https://github.com/lhotse-speech/lhotse/blob/master/examples/01-cut-python-api.ipynb>`_ |tutorial01|
 
-* `WebDataset integration <https://github.com/lhotse-speech/lhotse/blob/master/examples/02-webdataset-integration.ipynb>`_ |tutorial02|
-
 * `How to combine multiple datasets <https://github.com/lhotse-speech/lhotse/blob/master/examples/03-combining-datasets.ipynb>`_ |tutorial03|
 
 * `Lhotse Shar: storage format optimized for sequential I/O and modularity <https://github.com/lhotse-speech/lhotse/blob/master/examples/04-lhotse-shar.ipynb>`_ |tutorial04|
@@ -63,8 +61,6 @@ and data requirements:
     :target: https://colab.research.google.com/github/lhotse-speech/lhotse/blob/master/examples/00-basic-workflow.ipynb
 .. |tutorial01| image:: https://colab.research.google.com/assets/colab-badge.svg
     :target: https://colab.research.google.com/github/lhotse-speech/lhotse/blob/master/examples/01-cut-python-api.ipynb
-.. |tutorial02| image:: https://colab.research.google.com/assets/colab-badge.svg
-    :target: https://colab.research.google.com/github/lhotse-speech/lhotse/blob/master/examples/02-webdataset-integration.ipynb
 .. |tutorial03| image:: https://colab.research.google.com/assets/colab-badge.svg
     :target: https://colab.research.google.com/github/lhotse-speech/lhotse/blob/master/examples/03-combining-datasets.ipynb
 .. |tutorial04| image:: https://colab.research.google.com/assets/colab-badge.svg
@@ -76,6 +72,16 @@ and data requirements:
     :target: https://colab.research.google.com/github/lhotse-speech/lhotse/blob/master/examples/06-train-ais-batch.ipynb
 .. |tutorial07| image:: https://colab.research.google.com/assets/colab-badge.svg
     :target: https://colab.research.google.com/github/lhotse-speech/lhotse/blob/master/examples/07-resumable-indexed-dataloading.ipynb
+
+
+Migrating from Lhotse WebDataset
+********************************
+
+Lhotse 2.0 removed WebDataset support because reading the old shards relied on
+unsafe pickle deserialization. Use :meth:`~lhotse.cut.CutSet.to_shar` or
+``lhotse shar export`` to export your original cuts to Lhotse Shar, then read the
+new shards with :meth:`~lhotse.cut.CutSet.from_shar`. See the Shar tutorial above
+for an example.
 
 
 Examples of use
@@ -276,7 +282,6 @@ in the source installation::
 
 * ``python -m pip install "lhotse[orjson]"`` for faster JSONL serialization and reading.
 
-* ``python -m pip install "lhotse[webdataset]"``. We support "compiling" your data into WebDataset tarball format for more effective IO. You can still interact with the data as if it was a regular lazy CutSet. To learn more, check out the following tutorial: |tutorial02|
 
 * ``python -m pip install h5py`` if you want to extract speech features and store them as HDF5 arrays.
 

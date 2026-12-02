@@ -80,6 +80,21 @@ def test_cut_set_sort_by_recording_id(mini_librispeeh2_cut_set, ascending, expec
     assert [c.recording.id for c in cs] == expected
 
 
+def test_from_webdataset_explains_removal_and_shar_migration(tmp_path):
+    shard = tmp_path / "legacy.tar"
+    with pytest.raises(RuntimeError) as error:
+        CutSet.from_webdataset(path=shard, shuffle_shards=True)
+
+    message = str(error.value)
+    assert "WebDataset support was removed in Lhotse 2.0" in message
+    assert "unsafe pickle deserialization" in message
+    assert "We suggest migrating to Lhotse Shar format" in message
+    assert (
+        "https://lhotse.readthedocs.io/en/latest/api.html#lhotse-shar-sequential-storage"
+        in message
+    )
+
+
 def test_cut_set_iteration(cut_set_with_mixed_cut):
     cuts = list(cut_set_with_mixed_cut)
     assert len(cut_set_with_mixed_cut) == 3

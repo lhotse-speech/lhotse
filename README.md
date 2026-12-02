@@ -121,7 +121,6 @@ them; installation and data requirements are described in each notebook.
 | --- | --- |
 | [Basic Lhotse workflow](https://github.com/lhotse-speech/lhotse/blob/master/examples/00-basic-workflow.ipynb) | [Colab](https://colab.research.google.com/github/lhotse-speech/lhotse/blob/master/examples/00-basic-workflow.ipynb) |
 | [Transforming data with cuts](https://github.com/lhotse-speech/lhotse/blob/master/examples/01-cut-python-api.ipynb) | [Colab](https://colab.research.google.com/github/lhotse-speech/lhotse/blob/master/examples/01-cut-python-api.ipynb) |
-| [WebDataset integration](https://github.com/lhotse-speech/lhotse/blob/master/examples/02-webdataset-integration.ipynb) | [Colab](https://colab.research.google.com/github/lhotse-speech/lhotse/blob/master/examples/02-webdataset-integration.ipynb) |
 | [Combining multiple datasets](https://github.com/lhotse-speech/lhotse/blob/master/examples/03-combining-datasets.ipynb) | [Colab](https://colab.research.google.com/github/lhotse-speech/lhotse/blob/master/examples/03-combining-datasets.ipynb) |
 | [Lhotse Shar: modular data format](https://github.com/lhotse-speech/lhotse/blob/master/examples/04-lhotse-shar.ipynb) | [Colab](https://colab.research.google.com/github/lhotse-speech/lhotse/blob/master/examples/04-lhotse-shar.ipynb) |
 | [Image and video loading](https://github.com/lhotse-speech/lhotse/blob/master/examples/05-image-and-video-loading.ipynb) | [Colab](https://colab.research.google.com/github/lhotse-speech/lhotse/blob/master/examples/05-image-and-video-loading.ipynb) |
@@ -185,7 +184,6 @@ For a published extra, use a quoted requirement such as
 | `gzip` | Indexed gzip JSONL with `indexed_gzip`; keep both `.idx` and `.gzidx` sidecars. |
 | `lilcom` | Compressed features and arrays; `lilcom_chunky` is the preferred compressed feature backend. |
 | `orjson` | Faster JSONL serialization and reading. |
-| `webdataset` | WebDataset import/export. |
 | `pillow` | Image loading with Pillow. |
 | `aistore` | AIStore I/O and batch loading; configure `AIS_ENDPOINT`. |
 | `kaldi` | Kaldi I/O and feature extraction via `kaldi-native-io` and `kaldifeat`. |
