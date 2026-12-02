@@ -75,6 +75,12 @@ def test_legacy_webdataset_warns_once(tmp_path):
         assert [cut for cut in dataset] == expected
         assert [cut for cut in dataset] == expected
     assert sum(issubclass(warning.category, FutureWarning) for warning in caught) == 1
+    message = str(caught[0].message)
+    assert "We suggest migrating to Lhotse Shar format" in message
+    assert (
+        "https://lhotse.readthedocs.io/en/latest/api.html#lhotse-shar-sequential-storage"
+        in message
+    )
 
 
 def test_cutset_from_webdataset_ids_with_periods():

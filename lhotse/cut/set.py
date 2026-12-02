@@ -440,7 +440,7 @@ class CutSet(Serializable, AlgorithmMixin):
         into memory. It also supports passing a list of paths, or WebDataset-style pipes.
 
         The legacy Lhotse WebDataset format is deprecated. It uses pickle, so read
-        shards only from sources you trust.
+        shards only from sources you trust. We suggest migrating to :meth:`Lhotse Shar <CutSet.to_shar>`.
 
         CutSets stored in this format are potentially much faster to read from due to
         sequential I/O (we observed speedups of 50-100x vs random-read mechanisms).

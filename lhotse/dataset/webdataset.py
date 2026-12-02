@@ -356,7 +356,9 @@ class LazyWebdatasetIterator(IteratorNode):
         if not self._warned_about_legacy_format:
             warnings.warn(
                 "The legacy Lhotse WebDataset format is deprecated. "
-                "It uses pickle, so read shards only from sources you trust.",
+                "It uses pickle, so read shards only from sources you trust. "
+                "We suggest migrating to Lhotse Shar format "
+                "(https://lhotse.readthedocs.io/en/latest/api.html#lhotse-shar-sequential-storage).",
                 FutureWarning,
                 stacklevel=2,
             )
