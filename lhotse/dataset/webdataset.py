@@ -52,6 +52,7 @@ Read the documentation of the items below to understand each component better.
 import logging
 import pickle
 import random
+import warnings
 from functools import partial
 from typing import Callable, Dict, Generator, Iterable, List, Optional, Sequence, Union
 
@@ -310,6 +311,8 @@ class LazyWebdatasetIterator(IteratorNode):
     providing its kwargs directly to the constructor of this class.
     """
 
+    _warned_about_legacy_format = False
+
     def __init__(
         self, source: Union[Pathlike, Sequence[Pathlike]], **wds_kwargs
     ) -> None:
@@ -350,6 +353,14 @@ class LazyWebdatasetIterator(IteratorNode):
         from lhotse.serialization import deserialize_item
 
         data_dict = next(self._ds_iter)
+        if not self._warned_about_legacy_format:
+            warnings.warn(
+                "The legacy Lhotse WebDataset format is deprecated. "
+                "It uses pickle, so read shards only from sources you trust.",
+                FutureWarning,
+                stacklevel=2,
+            )
+            self._warned_about_legacy_format = True
         data = pickle.loads(data_dict["data"])
         item = deserialize_item(data)
         item.shard_origin = data_dict["__url__"]

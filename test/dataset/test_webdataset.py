@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 from torch.utils.data import DataLoader
 
-from lhotse import CutSet
+from lhotse import CutSet, MonoCut
 from lhotse.dataset import DynamicCutSampler, IterableDatasetWrapper
 from lhotse.dataset.webdataset import export_to_webdataset, mini_webdataset
 from lhotse.utils import fastcopy
@@ -60,6 +60,21 @@ def test_cutset_from_webdataset():
             np.testing.assert_almost_equal(
                 c.load_features(), cds.load_features(), decimal=1
             )
+
+
+def test_legacy_webdataset_warns_once(tmp_path):
+    path = str(tmp_path / "legacy.tar")
+    cuts = [MonoCut(id=str(i), start=0.0, duration=1.0, channel=0) for i in range(2)]
+    with webdataset.TarWriter(path) as writer:
+        for cut in cuts:
+            writer.write({"__key__": cut.id, "data": pickle.dumps(cut.to_dict())})
+
+    dataset = CutSet.from_webdataset(path)
+    expected = [fastcopy(cut, custom={"shard_origin": path}) for cut in cuts]
+    with pytest.warns(FutureWarning, match="legacy Lhotse WebDataset format") as caught:
+        assert [cut for cut in dataset] == expected
+        assert [cut for cut in dataset] == expected
+    assert sum(issubclass(warning.category, FutureWarning) for warning in caught) == 1
 
 
 def test_cutset_from_webdataset_ids_with_periods():

@@ -439,6 +439,9 @@ class CutSet(Serializable, AlgorithmMixin):
         collection of them, i.e., shards) sequentially, without reading the full contents
         into memory. It also supports passing a list of paths, or WebDataset-style pipes.
 
+        The legacy Lhotse WebDataset format is deprecated. It uses pickle, so read
+        shards only from sources you trust.
+
         CutSets stored in this format are potentially much faster to read from due to
         sequential I/O (we observed speedups of 50-100x vs random-read mechanisms).
 
