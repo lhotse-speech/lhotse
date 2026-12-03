@@ -86,7 +86,34 @@ def get_aistore_client():
     # when they are set. Users should configure these env vars to control
     # request timeouts.
     # See https://github.com/NVIDIA/aistore/tree/main/python/aistore/sdk#environment-variables
-    return aistore.Client(endpoint_url, max_pool_size=50), version
+    return (
+        aistore.Client(
+            endpoint_url, max_pool_size=50, **_aistore_retry_kwargs_no_missing_object()
+        ),
+        version,
+    )
+
+
+def _aistore_retry_kwargs_no_missing_object() -> dict:
+    """
+    AIStore SDK treats ``ErrObjNotFound`` as retryable and backs off for up to about a minute per object.
+    For a data loader a missing object (e.g. an absent tar member) is permanent, so keep the default
+    retry policy minus that error.
+    """
+    try:
+        from aistore.sdk.errors import AISRetryableError, ErrObjNotFound
+        from aistore.sdk.retry_config import RetryConfig
+        from tenacity import retry_if_exception
+    except ImportError:
+        return {}
+    if not issubclass(ErrObjNotFound, AISRetryableError):
+        return {}
+    retry_config = RetryConfig.default()
+    retry_config.network_retry = retry_config.network_retry.copy(
+        retry=retry_config.network_retry.retry
+        & retry_if_exception(lambda e: not isinstance(e, ErrObjNotFound))
+    )
+    return {"retry_config": retry_config}
 
 
 def save_to_yaml(data: Any, path: Pathlike) -> None:
