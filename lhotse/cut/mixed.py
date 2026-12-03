@@ -608,7 +608,7 @@ class MixedCut(Cut):
             f"(provided offset {offset} for a cut of duration {old_duration})."
         )
         new_mix_end = (
-            add_durations(old_duration, -offset, sampling_rate=self.sampling_rate)
+            remaining_duration
             if duration is None
             else add_durations(offset, duration, sampling_rate=self.sampling_rate)
         )
