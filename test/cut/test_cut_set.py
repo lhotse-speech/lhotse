@@ -17,6 +17,7 @@ from lhotse import (
     SupervisionSegment,
     SupervisionSet,
     load_manifest,
+    validate,
 )
 from lhotse.cut import CutSet, MixedCut, MixTrack, MonoCut, MultiCut
 from lhotse.cut.describe import CutSetStatistics
@@ -864,6 +865,129 @@ def test_cut_set_decompose_output_dir_doesnt_duplicate_recording():
         # deduplicated recording
         assert len(recs) == 1
         assert recs[0].id == "dummy-recording-0000"
+
+
+@pytest.mark.parametrize("lazy", [False, True])
+def test_cut_set_decompose_and_recompose_after_feature_extraction(tmp_path, lazy):
+    rec0 = Recording(
+        id="rec-0",
+        sources=[
+            AudioSource(type="file", channels=[0, 1], source="test/fixtures/stereo.wav")
+        ],
+        sampling_rate=8000,
+        num_samples=8000,
+        duration=1.0,
+    )
+    rec1 = Recording(
+        id="rec-1",
+        sources=[
+            AudioSource(type="file", channels=[0, 1], source="test/fixtures/stereo.wav")
+        ],
+        sampling_rate=8000,
+        num_samples=8000,
+        duration=1.0,
+    )
+    mono = MonoCut(
+        id="cut-0",
+        start=0.2,
+        duration=0.6,
+        channel=0,
+        recording=rec0,
+        supervisions=[
+            SupervisionSegment(
+                id="sup-0",
+                recording_id=rec0.id,
+                start=0.1,
+                duration=0.3,
+                channel=0,
+                text="hello",
+            )
+        ],
+    )
+    multi = MultiCut(
+        id="cut-1",
+        start=0.0,
+        duration=1.0,
+        channel=[0, 1],
+        recording=rec1,
+        supervisions=[
+            SupervisionSegment(
+                id="sup-1",
+                recording_id=rec1.id,
+                start=0.1,
+                duration=0.5,
+                channel=[0, 1],
+                text="world",
+            )
+        ],
+    )
+
+    cuts = CutSet.from_cuts([mono, multi]).compute_and_store_features(
+        extractor=Fbank(FbankConfig(sampling_rate=8000)),
+        storage_path=tmp_path / "feats",
+        storage_type=NumpyFilesWriter,
+    )
+
+    for cut in cuts:
+        assert cut.features.recording_id == cut.recording_id
+        dropped = cut.drop_recording()
+        assert dropped.recording_id == cut.recording_id
+        validate(dropped, read_data=True)
+
+    recs, sups, feats = cuts.decompose(output_dir=tmp_path / "decomposed")
+    recomposed = CutSet.from_manifests(
+        recordings=recs,
+        supervisions=sups,
+        features=feats,
+        output_path=tmp_path / "recomposed.jsonl.gz" if lazy else None,
+        lazy=lazy,
+    )
+
+    recomposed_list = list(recomposed)
+    assert len(recomposed_list) == 2
+    validate(recomposed, read_data=True)
+
+    for orig, recomp in zip(cuts, recomposed_list):
+        assert type(recomp) is type(orig)
+        assert recomp.recording == orig.recording
+        assert recomp.features == orig.features
+        assert recomp.supervisions == orig.supervisions
+        assert recomp.start == orig.start
+        assert recomp.duration == orig.duration
+        assert recomp.channel == orig.channel
+        orig_arr = orig.load_features()
+        recomp_arr = recomp.load_features()
+        assert recomp_arr.shape == orig_arr.shape
+        assert recomp_arr.dtype == orig_arr.dtype
+        np.testing.assert_array_equal(recomp_arr, orig_arr)
+
+
+@pytest.mark.parametrize("to_disk", [False, True])
+def test_cut_set_decompose_backfills_missing_feature_recording_id(tmp_path, to_disk):
+    cut = dummy_cut(
+        0,
+        start=5.0,
+        duration=10.0,
+        supervisions=[dummy_supervision(0, start=0.5)],
+    )
+    cut.features = cut.features.copy_with(start=5.0, duration=10.0, recording_id=None)
+
+    recs, sups, feats = CutSet.from_cuts([cut]).decompose(
+        output_dir=tmp_path if to_disk else None
+    )
+
+    assert cut.features.recording_id is None
+    assert list(feats)[0].recording_id == cut.recording_id
+
+    recomposed = CutSet.from_manifests(
+        recordings=recs, supervisions=sups, features=feats
+    )
+    assert len(recomposed) == 1
+    assert recomposed[0].recording == cut.recording
+    assert recomposed[0].supervisions == cut.supervisions
+    assert recomposed[0].features == cut.features.copy_with(
+        recording_id=cut.recording_id
+    )
 
 
 def test_cut_set_from_files():

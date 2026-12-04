@@ -868,7 +868,10 @@ class CutSet(Serializable, AlgorithmMixin):
                 if cut.has_features:
                     # Note: we have no way of saying if features are unique,
                     #       so we will always write them.
-                    fw.write(cut.features)
+                    feats = cut.features
+                    if feats.recording_id is None and cut.has_recording:
+                        feats = fastcopy(feats, recording_id=cut.recording_id)
+                    fw.write(feats)
                 for sup in cut.supervisions:
                     if sup.id not in stored_sids:
                         # Supervisions inside cuts are relative to cuts start,
