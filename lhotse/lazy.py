@@ -1338,6 +1338,15 @@ class LazyFilter(IteratorNode):
     It works like Python's `filter` built-in by applying the filter predicate
     to each element and yielding it further if predicate returned ``True``.
 
+    When the source is an infinitely repeated iterable (``.repeat()`` with
+    ``times=None``, possibly followed by other filters and maps), iteration ends
+    after one complete pass over the repeated iterable in which no item
+    satisfied the predicate. Without this, such a filter would never yield and
+    never end. This happens e.g. when a small indexed source is partitioned
+    across (DP rank x DataLoader worker) shards and one shard only has items
+    that are rejected. It mirrors :class:`LazyRepeater`, which ends when a pass
+    is empty.
+
     Supports checkpointing via :meth:`state_dict` / :meth:`load_state_dict`
     (delegates to the inner ``source`` iterator; the filter itself is stateless).
     """
@@ -1380,9 +1389,33 @@ class LazyFilter(IteratorNode):
         return attach_graph_origin(item, token)
 
     def __iter__(self):
+        repeater = _find_infinite_repeater(self.source)
+        if repeater is None:
+            for item in self.source:
+                if self.predicate(item):
+                    yield item
+            return
+
+        # The repeater yields its finite source over and over. If one complete
+        # pass over it has no item that satisfies the predicate, the next passes
+        # will not have one either, and we would loop forever without yielding.
+        # A restored repeater resumes in the middle of a pass: that pass is not
+        # complete, so only the passes after it count.
+        first_complete_pass = repeater._current_epoch + 1 if repeater._restored else 0
         for item in self.source:
+            current_pass = repeater._current_epoch
             if self.predicate(item):
+                first_complete_pass = current_pass + 1
                 yield item
+            elif current_pass > first_complete_pass:
+                # Pass ``first_complete_pass`` was read in full and nothing was accepted.
+                warnings.warn(
+                    "LazyFilter: no item in a complete pass over an infinitely repeated "
+                    "source satisfied the predicate; ending iteration instead of looping "
+                    "forever. With indexed sources this happens when the (rank x worker) "
+                    "shard of a small source only has rejected items."
+                )
+                return
 
     def __add__(self, other) -> "LazyIteratorChain":
         return LazyIteratorChain(self, other)
@@ -1404,6 +1437,18 @@ class LazyFilter(IteratorNode):
 
     def load_state_dict(self, sd: dict) -> None:
         _try_restore_child_state(self.source, sd.get("source"))
+
+
+def _find_infinite_repeater(source: Any) -> Optional["LazyRepeater"]:
+    """
+    Return the infinite :class:`LazyRepeater` that ``source`` reads from item by item,
+    i.e. through :class:`LazyFilter` and :class:`LazyMapper` nodes only, or ``None``.
+    """
+    while isinstance(source, (LazyFilter, LazyMapper)):
+        source = source.source
+    if isinstance(source, LazyRepeater) and source.times is None:
+        return source
+    return None
 
 
 class LazyMapper(IteratorNode):
@@ -1638,6 +1683,10 @@ class LazyFlattener(IteratorNode):
 class LazyRepeater(IteratorNode):
     """
     A wrapper over an iterable that enables to repeat it N times or infinitely (default).
+
+    Iteration ends when a pass over the iterable yields no items, even if ``times=None``.
+    A :class:`LazyFilter` applied on top of an infinite repeat ends when a complete pass
+    yields no items that satisfy its predicate.
 
     Supports checkpointing via :meth:`state_dict` / :meth:`load_state_dict`.
     Captures the current epoch and the state of the inner ``source`` iterator.

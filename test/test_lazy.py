@@ -6,6 +6,7 @@ we try to leverage 'duration' attribute which is shared by all tested types of i
 
 import random
 from concurrent.futures import ProcessPoolExecutor
+from itertools import islice
 from pathlib import Path
 
 import pytest
@@ -14,9 +15,11 @@ import lhotse.lazy
 from lhotse import CutSet, FeatureSet, RecordingSet, SupervisionSet, combine
 from lhotse.cut.text import TextExample
 from lhotse.lazy import (
+    LazyFilter,
     LazyIteratorChain,
     LazyIteratorMultiplexer,
     LazyJsonlIterator,
+    LazyMapper,
     LazyRepeater,
     LazyTxtIterator,
 )
@@ -179,6 +182,57 @@ def test_repeat_infinite_terminates_with_empty_iterable():
     repeated_iter = LazyRepeater(data)
     result = list(repeated_iter)
     assert len(result) == 0
+
+
+def _greater_than_five(x):
+    return x > 5
+
+
+def _times_ten(x):
+    return x * 10
+
+
+@pytest.mark.parametrize(
+    "make_pipeline",
+    [
+        lambda data: LazyFilter(LazyRepeater(data), _greater_than_five),
+        lambda data: LazyFilter(
+            LazyMapper(LazyRepeater(data), _times_ten), lambda x: x > 50
+        ),
+        lambda data: LazyFilter(
+            LazyFilter(LazyRepeater(data), lambda x: x > 1), _greater_than_five
+        ),
+        lambda data: LazyFilter(
+            LazyFilter(LazyRepeater(data), _greater_than_five), lambda x: True
+        ),
+    ],
+    ids=[
+        "filter",
+        "map_filter",
+        "filter_filter_outer_rejects",
+        "filter_filter_inner_rejects",
+    ],
+)
+def test_filter_over_infinite_repeat_terminates_when_no_item_passes(make_pipeline):
+    with pytest.warns(UserWarning, match="complete pass"):
+        assert list(make_pipeline([1, 2, 3])) == []
+
+
+def test_filter_over_infinite_repeat_keeps_repeating_a_sparse_source():
+    pipeline = LazyFilter(LazyRepeater([1, 2, 7, 3]), _greater_than_five)
+    assert list(islice(pipeline, 100)) == [7] * 100
+
+
+def test_filter_over_finite_repeat_is_unchanged():
+    # Not an infinite repeat: every pass is read, as before.
+    seen = []
+
+    def reject_and_record(x):
+        seen.append(x)
+        return False
+
+    assert list(LazyFilter(LazyRepeater([1, 2], times=3), reject_and_record)) == []
+    assert seen == [1, 2] * 3
 
 
 @pytest.mark.parametrize(
