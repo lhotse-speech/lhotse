@@ -71,6 +71,7 @@ except:
         __version__ = f"0.0.0+unknown.version"
 
 from . import ais, augmentation, dataset, features, recipes
+from .shar.lazy_pointer import get_shar_max_open_files, set_shar_max_open_files
 
 _add_tools_to_path()
 _add_macos_homebrew_lib_paths()

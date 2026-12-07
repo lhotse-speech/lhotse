@@ -34,7 +34,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from io import BufferedReader, FileIO
 from pathlib import Path
-from typing import Any, BinaryIO, Dict, Optional, Tuple
+from typing import Any, BinaryIO, Dict, Optional, Tuple, Union
 from urllib.parse import quote_from_bytes, unquote_to_bytes
 
 from lhotse.audio.source import resolve_s3_to_local_mirror
@@ -52,8 +52,24 @@ _POINTER_RE = re.compile(
     r"(?:&n=(?P<n>[^&]*)(?:&s=(?P<s>1))?)?$"
 )
 _MIRROR_ROOTS_ENV = "LHOTSE_S3_LOCAL_MIRROR_ROOTS"
-_MAX_OPEN_FILES = 32
+_MAX_OPEN_FILES_ENV = "LHOTSE_SHAR_MAX_OPEN_FILES"
 _MAX_RESOLVED_PATHS = 256
+
+
+def _parse_max_open_files(value: Union[int, str]) -> int:
+    try:
+        parsed = int(value)
+    except ValueError:
+        parsed = 0
+    if parsed < 1:
+        raise ValueError(
+            f"{_MAX_OPEN_FILES_ENV} must be a positive integer (got {value!r})."
+        )
+    return parsed
+
+
+# Parsed once, so that an invalid value fails here rather than on a read.
+_MAX_OPEN_FILES = _parse_max_open_files(os.environ.get(_MAX_OPEN_FILES_ENV, 32))
 
 
 @dataclass
@@ -182,6 +198,32 @@ def read_payload(pointer: str) -> bytes:
         raise AudioLoadingError(
             f"Failed to load indexed tar payload from Shar pointer {pointer!r}: {ex}"
         ) from ex
+
+
+def get_shar_max_open_files() -> int:
+    """Return how many tar handles each process keeps open for Shar pointer reads."""
+    return _MAX_OPEN_FILES
+
+
+def set_shar_max_open_files(value: int) -> None:
+    """Set how many tar handles each process keeps open for Shar pointer reads.
+
+    The default is 32, or ``LHOTSE_SHAR_MAX_OPEN_FILES`` when it is set.
+    A process that reads from more tar files than this reopens them. Raise it
+    when a process reads from many shards in turn (e.g. when sampling from many
+    indexed sources); stay within the process's open-file limit.
+
+    The value is also stored in ``LHOTSE_SHAR_MAX_OPEN_FILES``, so dataloader
+    worker processes inherit it whether they are forked or spawned. Lowering it
+    closes the idle handles above the new limit right away and the others when
+    their reads finish.
+    """
+    global _MAX_OPEN_FILES
+    value = _parse_max_open_files(value)
+    os.environ[_MAX_OPEN_FILES_ENV] = str(value)
+    with _REGISTRY_LOCK:
+        _MAX_OPEN_FILES = value
+        _evict_unused_handles()
 
 
 def close_all() -> None:

@@ -215,6 +215,13 @@ Lhotse uses several environment variables to customize its behavior. They are as
   original URI and use the configured remote backend. ``AISBatchLoader``
   excludes successfully mirrored audio from AIStore requests.
 
+* ``LHOTSE_SHAR_MAX_OPEN_FILES`` - how many tar files each process keeps open
+  when loading data through Shar lazy pointers (default: 32). Raise it when a
+  process reads from many indexed shards in turn, so reads do not keep reopening
+  them; stay within the process's open-file limit. Also settable with
+  ``lhotse.set_shar_max_open_files()``. An invalid value fails
+  ``import lhotse`` with a ``ValueError``.
+
 * ``LHOTSE_RESAMPLING_BACKEND`` - may be set to any of the value returned from CLI ``lhotse list-resampling-backends`` to override the default behavior.
 
 * ``LHOTSE_FEATURES_STORAGE_BACKEND`` overrides the default feature storage

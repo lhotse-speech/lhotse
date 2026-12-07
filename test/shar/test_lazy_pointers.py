@@ -5,8 +5,11 @@ and the supporting ``shar_ptr`` / ``shar_ptr_array`` storage types.
 
 from __future__ import annotations
 
+import os
 import pickle
 import re
+import subprocess
+import sys
 import tarfile
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
@@ -560,6 +563,88 @@ def test_read_payload_evicts_unused_handles(tmp_path, monkeypatch):
     assert len(lazy_pointer._HANDLES) == 1
     assert list(lazy_pointer._HANDLES) == [str(tmp_path / "audio-1.tar")]
     assert lazy_pointer.read_payload(pointers[0]) == b"\0"
+
+
+@pytest.mark.parametrize("value", ["512", "bogus"])
+def test_shar_max_open_files_is_read_from_environment_at_import(value):
+    import lhotse
+
+    env = {
+        **os.environ,
+        "LHOTSE_SHAR_MAX_OPEN_FILES": value,
+        "PYTHONPATH": os.pathsep.join(
+            [str(Path(lhotse.__file__).parents[1]), os.environ.get("PYTHONPATH", "")]
+        ),
+    }
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import lhotse; print(lhotse.get_shar_max_open_files())",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    if value == "512":
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == "512"
+    else:
+        assert result.returncode != 0
+        assert (
+            "ValueError: LHOTSE_SHAR_MAX_OPEN_FILES must be a positive integer "
+            "(got 'bogus')." in result.stderr
+        )
+
+
+def test_set_shar_max_open_files_bounds_open_handles(tmp_path, monkeypatch):
+    import lhotse
+    from lhotse.shar import lazy_pointer
+
+    # Restore the global and the variable that set_shar_max_open_files() writes.
+    monkeypatch.setattr(lazy_pointer, "_MAX_OPEN_FILES", 32)
+    monkeypatch.setenv("LHOTSE_SHAR_MAX_OPEN_FILES", "32")
+    pointers = []
+    for idx in range(3):
+        tar_path = tmp_path / f"audio-{idx}.tar"
+        with tarfile.open(tar_path, "w") as archive:
+            info = tarfile.TarInfo(f"audio-{idx}.wav")
+            info.size = 1
+            archive.addfile(info, BytesIO(bytes([idx])))
+        start, end = _tar_member_ranges(tar_path)[f"audio-{idx}.wav"]
+        pointers.append(encode_pointer(tar_path, start, end))
+    opened = []
+    open_seekable = lazy_pointer._open_seekable
+    monkeypatch.setattr(
+        lazy_pointer,
+        "_open_seekable",
+        lambda path: opened.append(path) or open_seekable(path),
+    )
+    close_all()
+
+    for invalid in [0, -1, "many"]:
+        with pytest.raises(ValueError, match="LHOTSE_SHAR_MAX_OPEN_FILES"):
+            lhotse.set_shar_max_open_files(invalid)
+    assert lhotse.get_shar_max_open_files() == 32
+    assert os.environ["LHOTSE_SHAR_MAX_OPEN_FILES"] == "32"
+
+    lhotse.set_shar_max_open_files(3)
+    assert os.environ["LHOTSE_SHAR_MAX_OPEN_FILES"] == "3"
+    for _ in range(2):
+        for idx, pointer in enumerate(pointers):
+            assert lazy_pointer.read_payload(pointer) == bytes([idx])
+    assert len(opened) == 3
+    assert len(lazy_pointer._HANDLES) == 3
+
+    handles = [entry.handle for entry in lazy_pointer._HANDLES.values()]
+    lhotse.set_shar_max_open_files(1)
+    assert lhotse.get_shar_max_open_files() == 1
+    assert [h.closed for h in handles] == [True, True, False]
+    for idx, pointer in enumerate(pointers):
+        assert lazy_pointer.read_payload(pointer) == bytes([idx])
+    assert len(opened) == 6
+    assert len(lazy_pointer._HANDLES) == 1
+    close_all()
 
 
 def test_close_all_defers_closing_an_active_handle():
