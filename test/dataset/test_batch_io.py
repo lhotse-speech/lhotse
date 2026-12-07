@@ -155,3 +155,35 @@ def test_audio_samples_mono_downmix_false_mixed_batch():
     assert audio.shape == (2, 2, 16000)
     # Mono cut's channel 1 must be all zeros
     assert audio[0, 1, :].eq(0).all()
+
+
+class _ThreadedAudioDataset(torch.utils.data.Dataset):
+    def __init__(self, cuts: CutSet) -> None:
+        self.cuts = cuts
+        self.read_fn = AudioSamples(num_workers=2)
+
+    def __len__(self) -> int:
+        return 1
+
+    def __getitem__(self, idx: int):
+        return self.read_fn(self.cuts)
+
+
+@pytest.mark.skipif(
+    "fork" not in multiprocessing.get_all_start_methods(),
+    reason="Requires the fork start method.",
+)
+def test_audio_samples_with_threads_in_forked_dataloader_worker(libri_cut_set):
+    dataset = _ThreadedAudioDataset(libri_cut_set)
+    # Creates the thread pool in this process before the DataLoader worker is forked.
+    audio, audio_lens = dataset[0]
+    dloader = torch.utils.data.DataLoader(
+        dataset,
+        batch_size=None,
+        num_workers=1,
+        multiprocessing_context="fork",
+        timeout=30,
+    )
+    ((worker_audio, worker_audio_lens),) = list(dloader)
+    torch.testing.assert_close(worker_audio, audio)
+    torch.testing.assert_close(worker_audio_lens, audio_lens)
