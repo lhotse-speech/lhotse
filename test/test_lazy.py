@@ -212,18 +212,32 @@ def test_filters_sharing_an_infinite_repeat_keep_both_branches(tmp_path, indexed
     assert actual == expected
 
 
-def test_random_filter_over_infinite_repeat_of_non_indexed_source_keeps_repeating():
+@pytest.mark.parametrize("eager_copy_of_indexed", [False, True])
+def test_random_filter_over_infinite_repeat_of_non_indexed_source_keeps_repeating(
+    tmp_path, eager_copy_of_indexed
+):
+    if eager_copy_of_indexed:
+        # Not indexed, but its items keep the graph origin of the indexed source.
+        path = tmp_path / "cuts.jsonl"
+        DummyManifest(CutSet, begin_id=0, end_id=3).to_jsonl(path)
+        data = CutSet.from_file(path, indexed=True).to_eager()
+    else:
+        data = [1, 2, 3]
+
     def keep_randomly(x):
         return rng.random() < 0.2
 
+    def key(x):
+        return getattr(x, "id", x)
+
     rng = random.Random(0)
-    finite = LazyFilter(LazyRepeater([1, 2, 3], times=10**6), keep_randomly)
-    expected = list(islice(finite, 1000))
+    finite = LazyFilter(LazyRepeater(data, times=10**6), keep_randomly)
+    expected = [key(x) for x in islice(finite, 1000)]
     rng = random.Random(0)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        infinite = LazyFilter(LazyRepeater([1, 2, 3]), keep_randomly)
-        actual = list(islice(infinite, 1000))
+        infinite = LazyFilter(LazyRepeater(data), keep_randomly)
+        actual = [key(x) for x in islice(infinite, 1000)]
     assert len(actual) == 1000
     assert actual == expected
 

@@ -31,6 +31,7 @@ from lhotse.indexing import LazyShuffledRange, create_jsonl_index
 from lhotse.lazy import (
     LazyFilter,
     LazyIndexedManifestIterator,
+    LazyInfiniteApproximateMultiplexer,
     LazyIteratorChain,
     LazyIteratorMultiplexer,
     LazyJsonlIterator,
@@ -1190,6 +1191,23 @@ def test_multiplexer_keeps_drawing_live_sources_when_partition_is_dead(
         assert mux.state_dict()["exhausted"] == [True, False]
     assert len(ids) == 100
     # Rank 1 of 4 owns rows 101, 105, ..., 137 of the large source.
+    assert set(ids) == {f"dummy-mono-cut-{i:04d}" for i in range(101, 140, 4)}
+
+
+@pytest.mark.parametrize("seed", [0, 1, 3])
+def test_infinite_multiplexer_retires_dead_partition(dead_partition_jsonls, seed):
+    small, large = dead_partition_jsonls
+    with _env_partition(rank=1, world_size=4):
+        mux = LazyInfiniteApproximateMultiplexer(
+            _filtered_repeat(small),
+            _filtered_repeat(large, _keep_all),
+            weights=[0.9, 0.1],
+            seed=seed,
+            max_open_streams=1,
+        )
+        with pytest.warns(UserWarning, match="complete pass"):
+            ids = [c.id for c in islice(mux, 100)]
+    assert len(ids) == 100
     assert set(ids) == {f"dummy-mono-cut-{i:04d}" for i in range(101, 140, 4)}
 
 

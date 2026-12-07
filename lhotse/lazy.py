@@ -1147,21 +1147,27 @@ class LazyInfiniteApproximateMultiplexer(IteratorNode):
         def shuffled_streams():
             indexes = list(range(len(self.sources)))
             while True:
-                selected = rng.choices(indexes, self.weights, k=1)[0]
+                weights = self.weights
+                if retired:
+                    weights = [0 if i in retired else w for i, w in enumerate(weights)]
+                selected = rng.choices(indexes, weights, k=1)[0]
                 yield self.sources[selected], self.weights[selected], selected
 
         # Initialize an infinite sequence of finite streams.
         stream_source = shuffled_streams()
+        # Sources that yielded nothing when reopened; they are not sampled again.
+        retired = set()
 
         # Sample the first M active streams to be multiplexed.
         active_streams = [None] * self.max_open_streams
         active_weights = [None] * self.max_open_streams
         stream_indexes = list(range(self.max_open_streams))
 
-        def sample_new_stream_at(pos: int) -> None:
-            sampled_stream, sampled_weight, _ = next(stream_source)
+        def sample_new_stream_at(pos: int) -> int:
+            sampled_stream, sampled_weight, selected = next(stream_source)
             active_streams[pos] = iter(sampled_stream)
             active_weights[pos] = sampled_weight
+            return selected
 
         for stream_pos in range(self.max_open_streams):
             sample_new_stream_at(stream_pos)
@@ -1178,8 +1184,15 @@ class LazyInfiniteApproximateMultiplexer(IteratorNode):
                 item = next(selected)
                 yield item
             except StopIteration:
-                sample_new_stream_at(stream_pos)
-                item = next(active_streams[stream_pos])
+                while True:
+                    selected = sample_new_stream_at(stream_pos)
+                    try:
+                        item = next(active_streams[stream_pos])
+                        break
+                    except StopIteration:
+                        retired.add(selected)
+                        if len(retired) == len(self.sources):
+                            return
                 yield item
 
 
@@ -1339,7 +1352,8 @@ class LazyFilter(IteratorNode):
     to each element and yielding it further if predicate returned ``True``.
 
     Ends with a warning after a complete pass over an infinite ``repeat()`` of an
-    indexed source accepts no item; this assumes a deterministic predicate.
+    indexed source accepts no item; this assumes every pass yields the same items
+    and the predicate is deterministic.
 
     Supports checkpointing via :meth:`state_dict` / :meth:`load_state_dict`
     (delegates to the inner ``source`` iterator; the filter itself is stateless).
@@ -1389,9 +1403,9 @@ class LazyFilter(IteratorNode):
                     yield item
             return
         # Over an infinite repeat, a pass in which no item is accepted would repeat
-        # forever. Items of indexed sources carry their pass in the repeater's
-        # graph origin ``(pass, index)``. The first pass this iterator sees may be
-        # partial (e.g. after a restore), so only the passes after it count.
+        # forever. The repeater tags items of indexed sources with the graph origin
+        # ``(pass, index)``. The first pass this iterator sees may be partial
+        # (e.g. after a restore), so only the passes after it count.
         first_pass = last_accepted_pass = None
         for item in self.source:
             current_pass = _repeat_pass(item)
@@ -1439,10 +1453,14 @@ class LazyFilter(IteratorNode):
 
 
 def _reads_infinite_repeat(source: Any) -> bool:
-    """Whether ``source`` reads an infinite :class:`LazyRepeater` via filters and maps only."""
+    """Whether ``source`` reads an infinite repeat of an indexed source via filters and maps."""
     while isinstance(source, (LazyFilter, LazyMapper)):
         source = source.source
-    return isinstance(source, LazyRepeater) and source.times is None
+    return (
+        isinstance(source, LazyRepeater)
+        and source.times is None
+        and source.has_constant_time_access
+    )
 
 
 def _repeat_pass(item: Any) -> Optional[int]:
