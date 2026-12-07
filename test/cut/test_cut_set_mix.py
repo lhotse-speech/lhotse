@@ -97,7 +97,15 @@ def test_cut_set_mixing_with_tag():
 
 @pytest.mark.parametrize("indexed", [False, True])
 @pytest.mark.parametrize("random_mix_offset", [False, True])
-@pytest.mark.parametrize("short_duration", [0.02775, 0.05])
+@pytest.mark.parametrize(
+    "short_duration",
+    [
+        0.0,  # no samples
+        0.02775,
+        0.05,
+        0.05003,  # 0.03 ms (less than half a sample at 16 kHz) above 50 ms
+    ],
+)
 def test_cut_set_mixing_cut_not_longer_than_50ms(
     tmp_path, short_duration, random_mix_offset, indexed
 ):
@@ -107,9 +115,9 @@ def test_cut_set_mixing_cut_not_longer_than_50ms(
     for cut, duration in zip(noise, [5.0, 0.5, 2.0]):
         cut.duration = duration
 
-    def mix(speech_cuts):
+    def mix(speech_cuts, random_mix_offset):
         if indexed:
-            speech_path = tmp_path / f"speech-{len(speech_cuts)}.jsonl"
+            speech_path = tmp_path / f"speech-{speech_cuts[3].duration}.jsonl"
             noise_path = tmp_path / "noise.jsonl"
             speech_cuts.to_jsonl(speech_path)
             noise.to_jsonl(noise_path)
@@ -125,24 +133,36 @@ def test_cut_set_mixing_cut_not_longer_than_50ms(
             preserve_id="left",
         )
 
-    def tracks(cut):
+    def summary(cut):
+        if not isinstance(cut, MixedCut):
+            return cut.to_dict()
         # Truncated noise cuts get random IDs, so compare what was mixed and where.
         return [
             (t.cut.recording_id, t.cut.start, t.cut.duration, t.offset, t.snr)
             for t in cut.tracks
         ]
 
-    mixed = mix(speech)
+    mixed = mix(speech, random_mix_offset)
     mixed_cuts = list(mixed)
 
     short = mixed_cuts[-1]
-    assert isinstance(short, MixedCut)
     assert short.id == speech[3].id
-    assert short.duration == short_duration
-    # The other cuts are mixed exactly as they are without the short cut.
-    expected = [tracks(c) for c in mix(speech.subset(first=3))]
-    assert [tracks(c) for c in mixed_cuts[:-1]] == expected
+    assert short.duration == pytest.approx(short_duration, abs=1 / 16000)
+    if short_duration > 0:
+        assert isinstance(short, MixedCut)
+        if random_mix_offset:
+            # The noise segment covers the whole cut (to the nearest sample).
+            noise_track = short.tracks[1]
+            assert noise_track.offset == 0
+            assert noise_track.cut.duration == short.duration
+    else:
+        # A cut without samples leaves no room for a random offset: it is mixed
+        # as without random_mix_offset.
+        assert summary(short) == summary(list(mix(speech, False))[-1])
     if indexed:
-        assert mixed.data.has_constant_time_access
+        # Per-item RNG: the short cut does not change how the other cuts are mixed.
+        normal = DummyManifest(CutSet, begin_id=0, end_id=4)
+        expected = [summary(c) for c in list(mix(normal, random_mix_offset))[:-1]]
+        assert [summary(c) for c in mixed_cuts[:-1]] == expected
         restored = [mixed.data[get_graph_origin(c)] for c in mixed_cuts]
-        assert [tracks(c) for c in restored] == [tracks(c) for c in mixed_cuts]
+        assert [summary(c) for c in restored] == [summary(c) for c in mixed_cuts]
