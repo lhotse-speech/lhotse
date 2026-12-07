@@ -4053,6 +4053,9 @@ class LazyCutMixer(IteratorNode):
         don't want to keep seeing the same noise examples. Enabled by default.
     """
 
+    # Set by ``__getitem__`` once the source graph supports constant-time access.
+    _getitem_supported = False
+
     def __init__(
         self,
         cuts: "CutSet",
@@ -4125,7 +4128,9 @@ class LazyCutMixer(IteratorNode):
         restored = self._restored
         self._restored = False
 
-        if self.has_constant_time_access:
+        # Walks the whole source graph; evaluate once per pass, not per item.
+        has_constant_time_access = self.has_constant_time_access
+        if has_constant_time_access:
             if restored:
                 iteration_seed = self._iteration_seed
                 if iteration_seed is None:
@@ -4136,7 +4141,7 @@ class LazyCutMixer(IteratorNode):
                 iteration_seed = self._resolve_iteration_seed(self.num_times_iterated)
                 self._iteration_seed = iteration_seed
 
-        if self.has_constant_time_access:
+        if has_constant_time_access:
             rng = None
         elif restored and self._rng_state is not None:
             rng = random.Random()
@@ -4150,7 +4155,10 @@ class LazyCutMixer(IteratorNode):
         if self.stateful and not restored:
             self.num_times_iterated += 1
 
-        if not self._noise_is_indexed():
+        # Walks the noise graph; evaluate once per pass, not per noise draw.
+        if self._noise_is_indexed():
+            self._mix_in_iter = None
+        else:
             if self.mix_in_cuts.is_lazy:
                 # For non-indexed noise we keep the approximate-shuffle behavior.
                 def noise_gen():
@@ -4167,7 +4175,7 @@ class LazyCutMixer(IteratorNode):
             self._mix_in_iter = iter(noise_gen())
 
         for cut in self.source:
-            if self.has_constant_time_access:
+            if has_constant_time_access:
                 source_token = get_graph_origin(cut)
                 if source_token is None:
                     raise RuntimeError(
@@ -4186,7 +4194,9 @@ class LazyCutMixer(IteratorNode):
         ) and supports_graph_restore(self._mix_in_source, require_length=True)
 
     def _next_mix_in_cut(self, rng: random.Random) -> Cut:
-        if self._noise_is_indexed():
+        # ``__iter__`` creates a noise iterator only for noise without constant-time
+        # access, and ``__getitem__`` requires constant-time access.
+        if self._mix_in_iter is None:
             idx = rng.randrange(len(self._mix_in_source))
             return self._mix_in_source[idx]
         return next(self._mix_in_iter)
@@ -4267,11 +4277,17 @@ class LazyCutMixer(IteratorNode):
         )
 
     def __getitem__(self, idx: Any) -> Cut:
-        if not self.has_constant_time_access:
-            raise TypeError(
-                "LazyCutMixer only supports __getitem__ when both the source and "
-                "mix-in cuts provide constant-time indexed access."
-            )
+        # Graph restore calls this once per buffered item, and the capability check
+        # walks the whole source graph. Graph nodes are not rewired after
+        # construction, so a positive answer is kept; ``seed`` is a public
+        # attribute, so a ``random.Random`` seed is checked on every call.
+        if isinstance(self.seed, random.Random) or not self._getitem_supported:
+            if not self.has_constant_time_access:
+                raise TypeError(
+                    "LazyCutMixer only supports __getitem__ when both the source and "
+                    "mix-in cuts provide constant-time indexed access."
+                )
+            self._getitem_supported = True
         graph_token = normalize_graph_token(idx)
         iteration_seed = (
             self._iteration_seed

@@ -12,6 +12,7 @@ import pytest
 
 import lhotse.lazy
 from lhotse import CutSet, FeatureSet, RecordingSet, SupervisionSet, combine
+from lhotse.cut.set import LazyCutMixer
 from lhotse.cut.text import TextExample
 from lhotse.lazy import (
     LazyIteratorChain,
@@ -19,6 +20,7 @@ from lhotse.lazy import (
     LazyJsonlIterator,
     LazyRepeater,
     LazyTxtIterator,
+    get_graph_origin,
 )
 from lhotse.testing.dummies import DummyManifest, as_lazy
 from lhotse.testing.fixtures import with_dill_enabled
@@ -345,3 +347,85 @@ def test_iteration_checks_constant_time_access_once_per_pass(make_node, monkeypa
 
     assert len(list(node)) == 100
     assert len(calls) == 1
+
+
+@pytest.fixture
+def count_constant_time_access_checks(monkeypatch):
+    # ``has_constant_time_access`` walks the whole source graph, so checking it per
+    # item makes the cost of every item grow with the graph size.
+    calls = []
+    prop = LazyCutMixer.has_constant_time_access
+    monkeypatch.setattr(
+        LazyCutMixer,
+        "has_constant_time_access",
+        property(lambda self: calls.append(1) or prop.fget(self)),
+    )
+    return calls
+
+
+def indexed_mix(tmp_path: Path):
+    DummyManifest(CutSet, begin_id=0, end_id=40).to_jsonl(tmp_path / "speech.jsonl")
+    DummyManifest(CutSet, begin_id=100, end_id=110).to_jsonl(tmp_path / "noise.jsonl")
+    speech = CutSet.from_file(tmp_path / "speech.jsonl", indexed=True)
+    noise = CutSet.from_file(tmp_path / "noise.jsonl", indexed=True)
+    return speech.mix(noise, snr=(10, 20), seed=0, preserve_id="left")
+
+
+def test_cut_set_mixing_checks_constant_time_access_once_per_pass(
+    tmp_path, count_constant_time_access_checks
+):
+    mixed = indexed_mix(tmp_path)
+
+    assert len(list(mixed)) == 40
+    assert len(count_constant_time_access_checks) == 1
+
+
+def test_cut_set_mixing_getitem_checks_constant_time_access_once(
+    tmp_path, count_constant_time_access_checks
+):
+    mixed = indexed_mix(tmp_path)
+    expected = list(mixed)
+    count_constant_time_access_checks.clear()
+
+    restored = [mixed.data[get_graph_origin(c)] for c in expected]
+
+    assert len(count_constant_time_access_checks) == 1
+    assert [c.to_dict() for c in restored] == [c.to_dict() for c in expected]
+
+
+def test_cut_set_mixing_getitem_rejects_non_indexed_source(tmp_path):
+    speech = DummyManifest(CutSet, begin_id=0, end_id=4)
+    speech.to_jsonl(tmp_path / "speech.jsonl")
+    DummyManifest(CutSet, begin_id=100, end_id=102).to_jsonl(tmp_path / "noise.jsonl")
+    noise = CutSet.from_file(tmp_path / "noise.jsonl", indexed=True)
+    mixed = CutSet.from_file(tmp_path / "speech.jsonl").mix(noise, seed=0)
+
+    for _ in range(2):
+        with pytest.raises(TypeError, match="constant-time indexed access"):
+            mixed.data[0]
+
+
+def test_cut_set_mixing_checks_noise_access_once_per_pass(tmp_path, monkeypatch):
+    calls = []
+    noise_is_indexed = LazyCutMixer._noise_is_indexed
+    monkeypatch.setattr(
+        LazyCutMixer,
+        "_noise_is_indexed",
+        lambda self: calls.append(1) or noise_is_indexed(self),
+    )
+    mixed = indexed_mix(tmp_path)
+
+    assert len(list(mixed)) == 40
+    # Once in has_constant_time_access and once for the pass, not per noise draw.
+    assert len(calls) == 2
+
+
+def test_cut_set_mixing_getitem_rejects_random_seed_set_later(tmp_path):
+    mixed = indexed_mix(tmp_path)
+    token = get_graph_origin(next(iter(mixed)))
+    mixed.data[token]
+
+    mixed.data.seed = random.Random(0)
+
+    with pytest.raises(TypeError, match="constant-time indexed access"):
+        mixed.data[token]
