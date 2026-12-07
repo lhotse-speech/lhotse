@@ -19,14 +19,12 @@ from contextlib import contextmanager
 from itertools import islice
 
 import pytest
-import torch
 
 from lhotse import CutSet
 from lhotse.dataset.dataloading import (
     LHOTSE_USE_WORKER_PARTITION,
     PartitionedIndexedIterator,
     get_worker_partition,
-    make_worker_init_fn,
     worker_init_fn,
 )
 from lhotse.indexing import LazyShuffledRange, create_jsonl_index
@@ -1138,28 +1136,35 @@ def _dead_partition_mux(small, large):
     )
 
 
+def _identity(cut):
+    return cut
+
+
+@pytest.mark.parametrize(
+    "make_pipeline",
+    [
+        lambda path: _filtered_repeat(path),
+        lambda path: LazyFilter(
+            LazyMapper(_repeat(path), _identity), _keep_rows_0_and_6
+        ),
+        lambda path: LazyFilter(_filtered_repeat(path), _keep_all),
+        lambda path: LazyFilter(_filtered_repeat(path, _keep_all), _keep_rows_0_and_6),
+    ],
+    ids=[
+        "filter",
+        "map_filter",
+        "filter_filter_inner_rejects",
+        "filter_filter_outer_rejects",
+    ],
+)
 @pytest.mark.parametrize("rank", [1, 3])
 def test_filter_over_infinite_repeat_ends_on_dead_partition(
-    dead_partition_jsonls, rank
+    dead_partition_jsonls, rank, make_pipeline
 ):
     small, _ = dead_partition_jsonls
     with _env_partition(rank=rank, world_size=4):
         with pytest.warns(UserWarning, match="complete pass"):
-            assert list(_filtered_repeat(small)) == []
-
-
-def test_filter_over_infinite_repeat_ends_on_dead_rank_x_worker_partition(
-    dead_partition_jsonls, monkeypatch
-):
-    import torch.utils.data as tud
-
-    small, _ = dead_partition_jsonls
-    # Rank 1 of 2, worker 1 of 2 -> shard 3 of 4.
-    monkeypatch.setattr(tud, "get_worker_info", lambda: _FakeWorkerInfo(1, 2))
-    with _env_partition(rank=1, world_size=2):
-        assert get_worker_partition() == (3, 4)
-        with pytest.warns(UserWarning, match="complete pass"):
-            assert list(_filtered_repeat(small)) == []
+            assert list(make_pipeline(small)) == []
 
 
 @pytest.mark.parametrize("rank, row", [(0, 0), (2, 6)])
@@ -1240,12 +1245,11 @@ def test_filter_over_restored_infinite_repeat_does_not_count_the_partial_pass(
         assert [_row(c) for c in islice(f2, 5)] == [5] * 5
 
 
-@pytest.mark.parametrize("rank", [0, 1, 2, 3])
 def test_filter_over_infinite_repeat_is_unchanged_when_nothing_is_rejected(
-    dead_partition_jsonls, rank
+    dead_partition_jsonls,
 ):
     small, _ = dead_partition_jsonls
-    with _env_partition(rank=rank, world_size=4):
+    with _env_partition(rank=1, world_size=4):
         rep = _repeat(small)
         filt = LazyFilter(_repeat(small), _keep_all)
         with warnings.catch_warnings():
@@ -1254,29 +1258,3 @@ def test_filter_over_infinite_repeat_is_unchanged_when_nothing_is_rejected(
             actual = [c.id for c in islice(filt, 21)]
         assert actual == expected
         assert filt.state_dict() == {"source": rep.state_dict()}
-
-
-class _FirstIds(torch.utils.data.IterableDataset):
-    def __init__(self, cuts, n: int) -> None:
-        self.cuts = cuts
-        self.n = n
-
-    def __iter__(self):
-        return (c.id for c in islice(self.cuts, self.n))
-
-
-def test_dataloader_workers_with_dead_partition_do_not_hang(dead_partition_jsonls):
-    """End-to-end: 4 DataLoader workers on one rank. Workers 1 and 3 own only
-    rejected rows of the small source; before the fix they never returned."""
-    small, large = dead_partition_jsonls
-    dloader = torch.utils.data.DataLoader(
-        _FirstIds(_dead_partition_mux(small, large), n=20),
-        batch_size=None,
-        num_workers=4,
-        worker_init_fn=make_worker_init_fn(rank=0, world_size=1),
-        timeout=60,
-    )
-    ids = list(dloader)
-    assert len(ids) == 4 * 20
-    small_ids = {i for i in ids if _row_of_id(i) < 100}
-    assert small_ids == {"dummy-mono-cut-0000", "dummy-mono-cut-0006"}

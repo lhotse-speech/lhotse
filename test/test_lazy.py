@@ -5,6 +5,7 @@ we try to leverage 'duration' attribute which is shared by all tested types of i
 """
 
 import random
+import warnings
 from concurrent.futures import ProcessPoolExecutor
 from itertools import islice
 from pathlib import Path
@@ -19,7 +20,6 @@ from lhotse.lazy import (
     LazyIteratorChain,
     LazyIteratorMultiplexer,
     LazyJsonlIterator,
-    LazyMapper,
     LazyRepeater,
     LazyTxtIterator,
 )
@@ -184,47 +184,52 @@ def test_repeat_infinite_terminates_with_empty_iterable():
     assert len(result) == 0
 
 
-def _greater_than_five(x):
-    return x > 5
+def _cut_number(cut):
+    return int(cut.id.split("-")[-1])
 
 
-def _times_ten(x):
-    return x * 10
+def _two_filters_over_one_repeat(data, times):
+    # Both filters iterate the same repeater object, each with its own iterator.
+    repeat = LazyRepeater(data, times=times, preserve_id=True)
+    return LazyIteratorMultiplexer(
+        LazyFilter(repeat, lambda c: _cut_number(c) == 0),
+        LazyFilter(repeat, lambda c: _cut_number(c) % 2 == 1),
+        seed=0,
+    )
 
 
-@pytest.mark.parametrize(
-    "make_pipeline",
-    [
-        lambda data: LazyFilter(LazyRepeater(data), _greater_than_five),
-        lambda data: LazyFilter(
-            LazyMapper(LazyRepeater(data), _times_ten), lambda x: x > 50
-        ),
-        lambda data: LazyFilter(
-            LazyFilter(LazyRepeater(data), lambda x: x > 1), _greater_than_five
-        ),
-        lambda data: LazyFilter(
-            LazyFilter(LazyRepeater(data), _greater_than_five), lambda x: True
-        ),
-    ],
-    ids=[
-        "filter",
-        "map_filter",
-        "filter_filter_outer_rejects",
-        "filter_filter_inner_rejects",
-    ],
-)
-def test_filter_over_infinite_repeat_terminates_when_no_item_passes(make_pipeline):
-    with pytest.warns(UserWarning, match="complete pass"):
-        assert list(make_pipeline([1, 2, 3])) == []
+@pytest.mark.parametrize("indexed", [False, True])
+def test_filters_sharing_an_infinite_repeat_keep_both_branches(tmp_path, indexed):
+    path = tmp_path / "cuts.jsonl"
+    DummyManifest(CutSet, begin_id=0, end_id=10).to_jsonl(path)
+    data = CutSet.from_file(path, indexed=indexed)
+    # A finite repeat has no dead-source guard and reads the same as an
+    # infinite one for the passes it has.
+    expected = [c.id for c in islice(_two_filters_over_one_repeat(data, 1000), 200)]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        actual = [c.id for c in islice(_two_filters_over_one_repeat(data, None), 200)]
+    assert actual == expected
 
 
-def test_filter_over_infinite_repeat_keeps_repeating_a_sparse_source():
-    pipeline = LazyFilter(LazyRepeater([1, 2, 7, 3]), _greater_than_five)
-    assert list(islice(pipeline, 100)) == [7] * 100
+def test_random_filter_over_infinite_repeat_of_non_indexed_source_keeps_repeating():
+    def keep_randomly(x):
+        return rng.random() < 0.2
+
+    rng = random.Random(0)
+    finite = LazyFilter(LazyRepeater([1, 2, 3], times=10**6), keep_randomly)
+    expected = list(islice(finite, 1000))
+    rng = random.Random(0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        infinite = LazyFilter(LazyRepeater([1, 2, 3]), keep_randomly)
+        actual = list(islice(infinite, 1000))
+    assert len(actual) == 1000
+    assert actual == expected
 
 
 def test_filter_over_finite_repeat_is_unchanged():
-    # Not an infinite repeat: every pass is read, as before.
+    # Not an infinite repeat: every pass is read.
     seen = []
 
     def reject_and_record(x):
