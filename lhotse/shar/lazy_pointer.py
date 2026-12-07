@@ -26,6 +26,7 @@ arrays: NPY ``\x93NUMPY`` vs lilcom).
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import tarfile
@@ -68,8 +69,22 @@ def _parse_max_open_files(value: Union[int, str]) -> int:
     return parsed
 
 
-# Parsed once, so that an invalid value fails here rather than on a read.
-_MAX_OPEN_FILES = _parse_max_open_files(os.environ.get(_MAX_OPEN_FILES_ENV, 32))
+_DEFAULT_MAX_OPEN_FILES = 32
+
+
+def _max_open_files_from_env() -> int:
+    # Read once at import, so a bad value cannot fail later in the middle of a read.
+    value = os.environ.get(_MAX_OPEN_FILES_ENV)
+    if value is None:
+        return _DEFAULT_MAX_OPEN_FILES
+    try:
+        return _parse_max_open_files(value)
+    except ValueError as ex:
+        logging.warning(f"{ex} Using the default of {_DEFAULT_MAX_OPEN_FILES}.")
+        return _DEFAULT_MAX_OPEN_FILES
+
+
+_MAX_OPEN_FILES = _max_open_files_from_env()
 
 
 @dataclass
@@ -208,7 +223,8 @@ def get_shar_max_open_files() -> int:
 def set_shar_max_open_files(value: int) -> None:
     """Set how many tar handles each process keeps open for Shar pointer reads.
 
-    The default is 32, or ``LHOTSE_SHAR_MAX_OPEN_FILES`` when it is set.
+    The default is 32, or ``LHOTSE_SHAR_MAX_OPEN_FILES`` when it is set to a
+    positive integer (other values are ignored with a warning).
     A process that reads from more tar files than this reopens them. Raise it
     when a process reads from many shards in turn (e.g. when sampling from many
     indexed sources); stay within the process's open-file limit.

@@ -586,14 +586,15 @@ def test_shar_max_open_files_is_read_from_environment_at_import(value):
         capture_output=True,
         text=True,
     )
+    assert result.returncode == 0, result.stderr
     if value == "512":
-        assert result.returncode == 0, result.stderr
         assert result.stdout.strip() == "512"
     else:
-        assert result.returncode != 0
+        # An invalid value must not break ``import lhotse``: warn, use the default.
+        assert result.stdout.strip() == "32"
         assert (
-            "ValueError: LHOTSE_SHAR_MAX_OPEN_FILES must be a positive integer "
-            "(got 'bogus')." in result.stderr
+            "LHOTSE_SHAR_MAX_OPEN_FILES must be a positive integer (got 'bogus'). "
+            "Using the default of 32." in result.stderr
         )
 
 

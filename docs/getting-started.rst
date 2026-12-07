@@ -219,8 +219,8 @@ Lhotse uses several environment variables to customize its behavior. They are as
   when loading data through Shar lazy pointers (default: 32). Raise it when a
   process reads from many indexed shards in turn, so reads do not keep reopening
   them; stay within the process's open-file limit. Also settable with
-  ``lhotse.set_shar_max_open_files()``. An invalid value fails
-  ``import lhotse`` with a ``ValueError``.
+  ``lhotse.set_shar_max_open_files()``. An invalid value is ignored
+  with a warning.
 
 * ``LHOTSE_RESAMPLING_BACKEND`` - may be set to any of the value returned from CLI ``lhotse list-resampling-backends`` to override the default behavior.
 
