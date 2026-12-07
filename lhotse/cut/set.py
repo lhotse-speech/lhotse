@@ -4226,6 +4226,10 @@ class LazyCutMixer(IteratorNode):
             self.duration if self.duration is not None else cut.duration - 0.05,
             ndigits=8,
         )
+        if target_mixed_duration <= 0:
+            # A cut of 50ms or less has no room for that margin: mix noise over
+            # its whole duration (truncate() rejects a non-positive duration).
+            target_mixed_duration = cut.duration
         # Actual mixing
         to_mix = self._next_mix_in_cut(rng)
         to_mix = self._maybe_truncate_cut(to_mix, target_mixed_duration, rng)
