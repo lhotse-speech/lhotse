@@ -1,5 +1,7 @@
 import pickle
 
+import pytest
+
 from lhotse import CutSet
 from lhotse.lazy import LazyInfiniteApproximateMultiplexer, LazyIteratorMultiplexer
 from lhotse.testing.dummies import DummyManifest
@@ -171,3 +173,24 @@ def test_cut_set_infinite_mux():
     )
 
     assert [c.id for c in samples] == [cid(i) for i in expected_ids]
+
+
+class _Once:
+    """An iterable that is empty after its first pass."""
+
+    def __init__(self, items):
+        self.items = list(items)
+        self.used = False
+
+    def __iter__(self):
+        if not self.used:
+            self.used = True
+            yield from self.items
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2, 3])
+def test_infinite_mux_keeps_reading_open_stream_after_every_source_is_retired(seed):
+    mux = LazyInfiniteApproximateMultiplexer(
+        _Once(range(1000)), [], seed=seed, max_open_streams=2
+    )
+    assert list(mux) == list(range(1000))

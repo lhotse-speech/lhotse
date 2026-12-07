@@ -1164,35 +1164,51 @@ class LazyInfiniteApproximateMultiplexer(IteratorNode):
         stream_indexes = list(range(self.max_open_streams))
 
         def sample_new_stream_at(pos: int) -> int:
-            sampled_stream, sampled_weight, selected = next(stream_source)
+            sampled_stream, sampled_weight, source_idx = next(stream_source)
             active_streams[pos] = iter(sampled_stream)
             active_weights[pos] = sampled_weight
-            return selected
+            return source_idx
 
         for stream_pos in range(self.max_open_streams):
             sample_new_stream_at(stream_pos)
 
+        # Positions closed after every source was retired.
+        closed = set()
+
         # The actual multiplexing loop.
         while True:
-            stream_pos = rng.choices(
-                stream_indexes,
-                weights=active_weights if sum(active_weights) > 0 else None,
-                k=1,
-            )[0]
+            if closed:
+                open_positions = [p for p in stream_indexes if p not in closed]
+                if not open_positions:
+                    return
+                open_weights = [active_weights[p] for p in open_positions]
+                stream_pos = rng.choices(
+                    open_positions,
+                    weights=open_weights if sum(open_weights) > 0 else None,
+                    k=1,
+                )[0]
+            else:
+                stream_pos = rng.choices(
+                    stream_indexes,
+                    weights=active_weights if sum(active_weights) > 0 else None,
+                    k=1,
+                )[0]
             selected = active_streams[stream_pos]
             try:
                 item = next(selected)
                 yield item
             except StopIteration:
-                while True:
-                    selected = sample_new_stream_at(stream_pos)
+                while len(retired) < len(self.sources):
+                    source_idx = sample_new_stream_at(stream_pos)
                     try:
                         item = next(active_streams[stream_pos])
                         break
                     except StopIteration:
-                        retired.add(selected)
-                        if len(retired) == len(self.sources):
-                            return
+                        retired.add(source_idx)
+                else:
+                    # Nothing left to open here; keep reading the other open streams.
+                    closed.add(stream_pos)
+                    continue
                 yield item
 
 
