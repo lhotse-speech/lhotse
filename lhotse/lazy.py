@@ -72,6 +72,10 @@ class IteratorNode(Dillable, Iterable):
     checkpointing should set ``is_checkpointable = True`` and implement
     :meth:`state_dict` and :meth:`load_state_dict`.
 
+    Nodes set ``has_stable_membership = True`` when every pass over them yields
+    the same items, in any order (e.g. the DP rank / worker partition of an
+    indexed source does not change between passes).
+
     .. warning::
         Instances are **not thread-safe**. Mutable position/restoration flags
         are updated without synchronization. For multi-worker data loading use
@@ -82,6 +86,7 @@ class IteratorNode(Dillable, Iterable):
     is_checkpointable = False
     is_indexed = False
     has_constant_time_access = False
+    has_stable_membership = False
 
     def state_dict(self) -> dict:
         raise NotImplementedError(
@@ -630,6 +635,11 @@ class LazyIndexedManifestIterator(IteratorNode):
     def has_constant_time_access(self) -> bool:
         return True
 
+    @property
+    def has_stable_membership(self) -> bool:
+        """Every pass yields the same rows: the stride or the seeded permutation is fixed."""
+        return True
+
     def __getitem__(self, idx: int) -> Any:
         """O(1) random access: decodes the *idx*-th item."""
         return self._decode_index(idx)
@@ -736,6 +746,13 @@ class LazyIteratorChain(IteratorNode):
         if self.shuffle_iters and not self.is_indexed:
             return False  # shard order changes per iteration
         return all(supports_graph_restore(s, require_length=True) for s in self.sources)
+
+    @property
+    def has_stable_membership(self) -> bool:
+        # The globally shuffled path draws a new partition of the rows every pass.
+        return not self.shuffle_iters and all(
+            _has_stable_membership(s) for s in self.sources
+        )
 
     def __getitem__(self, idx: Any) -> Any:
         idx = normalize_graph_token(idx)
@@ -1147,39 +1164,71 @@ class LazyInfiniteApproximateMultiplexer(IteratorNode):
         def shuffled_streams():
             indexes = list(range(len(self.sources)))
             while True:
-                selected = rng.choices(indexes, self.weights, k=1)[0]
+                weights = self.weights
+                if retired:
+                    weights = [0 if i in retired else w for i, w in enumerate(weights)]
+                selected = rng.choices(indexes, weights, k=1)[0]
                 yield self.sources[selected], self.weights[selected], selected
 
         # Initialize an infinite sequence of finite streams.
         stream_source = shuffled_streams()
+        # Sources that yielded nothing when reopened; they are not sampled again.
+        retired = set()
+
+        def selectable_weight() -> float:
+            return sum(w for i, w in enumerate(self.weights) if i not in retired)
 
         # Sample the first M active streams to be multiplexed.
         active_streams = [None] * self.max_open_streams
         active_weights = [None] * self.max_open_streams
         stream_indexes = list(range(self.max_open_streams))
 
-        def sample_new_stream_at(pos: int) -> None:
-            sampled_stream, sampled_weight, _ = next(stream_source)
+        def sample_new_stream_at(pos: int) -> int:
+            sampled_stream, sampled_weight, source_idx = next(stream_source)
             active_streams[pos] = iter(sampled_stream)
             active_weights[pos] = sampled_weight
+            return source_idx
 
         for stream_pos in range(self.max_open_streams):
             sample_new_stream_at(stream_pos)
 
+        # Positions closed once no source with a positive weight is left to open.
+        closed = set()
+
         # The actual multiplexing loop.
         while True:
-            stream_pos = rng.choices(
-                stream_indexes,
-                weights=active_weights if sum(active_weights) > 0 else None,
-                k=1,
-            )[0]
+            if closed:
+                open_positions = [p for p in stream_indexes if p not in closed]
+                if not open_positions:
+                    return
+                open_weights = [active_weights[p] for p in open_positions]
+                stream_pos = rng.choices(
+                    open_positions,
+                    weights=open_weights if sum(open_weights) > 0 else None,
+                    k=1,
+                )[0]
+            else:
+                stream_pos = rng.choices(
+                    stream_indexes,
+                    weights=active_weights if sum(active_weights) > 0 else None,
+                    k=1,
+                )[0]
             selected = active_streams[stream_pos]
             try:
                 item = next(selected)
                 yield item
             except StopIteration:
-                sample_new_stream_at(stream_pos)
-                item = next(active_streams[stream_pos])
+                while selectable_weight() > 0:
+                    source_idx = sample_new_stream_at(stream_pos)
+                    try:
+                        item = next(active_streams[stream_pos])
+                        break
+                    except StopIteration:
+                        retired.add(source_idx)
+                else:
+                    # Nothing left to open here; keep reading the other open streams.
+                    closed.add(stream_pos)
+                    continue
                 yield item
 
 
@@ -1338,6 +1387,12 @@ class LazyFilter(IteratorNode):
     It works like Python's `filter` built-in by applying the filter predicate
     to each element and yielding it further if predicate returned ``True``.
 
+    Over an infinite ``repeat()`` of an indexed source, a complete pass that
+    accepts no item is reported with a warning. If the repeated source has
+    ``has_stable_membership`` (every pass yields the same items), iteration ends
+    there, assuming the predicate and any maps in between are deterministic.
+    Otherwise iteration continues.
+
     Supports checkpointing via :meth:`state_dict` / :meth:`load_state_dict`
     (delegates to the inner ``source`` iterator; the filter itself is stateless).
     """
@@ -1369,6 +1424,10 @@ class LazyFilter(IteratorNode):
     def has_constant_time_access(self) -> bool:
         return supports_graph_restore(self.source)
 
+    @property
+    def has_stable_membership(self) -> bool:
+        return _has_stable_membership(self.source)
+
     def __getitem__(self, token: Any) -> Any:
         token = normalize_graph_token(token)
         item = self.source[token]
@@ -1380,9 +1439,53 @@ class LazyFilter(IteratorNode):
         return attach_graph_origin(item, token)
 
     def __iter__(self):
+        repeat = _infinite_repeat_under(self.source)
+        if repeat is None:
+            for item in self.source:
+                if self.predicate(item):
+                    yield item
+            return
+        # Over an infinite repeat, a pass in which no item is accepted repeats
+        # forever if every pass yields the same items. The repeater tags items of
+        # indexed sources with the graph origin ``(pass, index)``. The first pass
+        # this iterator sees may be partial (e.g. after a restore), so only the
+        # passes after it count. If the items may change between passes (e.g. the
+        # partition is reshuffled every pass), an empty pass does not mean that
+        # later passes are empty too.
+        ends_on_empty_pass = _has_stable_membership(repeat.source)
+        first_pass = last_accepted_pass = None
+        warned = False
         for item in self.source:
+            current_pass = _repeat_pass(item)
+            if first_pass is None:
+                first_pass = current_pass
             if self.predicate(item):
+                last_accepted_pass = current_pass
                 yield item
+            elif (
+                not warned
+                and current_pass is not None
+                and first_pass is not None
+                and current_pass - 1 > first_pass
+                and (
+                    last_accepted_pass is None or last_accepted_pass < current_pass - 1
+                )
+            ):
+                # Pass ``current_pass - 1`` was read in full and accepted nothing.
+                if ends_on_empty_pass:
+                    warnings.warn(
+                        "LazyFilter: no item in a complete pass over an infinitely "
+                        "repeated source satisfied the predicate; ending iteration "
+                        "instead of looping forever."
+                    )
+                    return
+                warnings.warn(
+                    "LazyFilter: no item in a complete pass over an infinitely "
+                    "repeated source satisfied the predicate. Its items may change "
+                    "between passes, so iteration continues; it never ends if the "
+                    "predicate rejects every item."
+                )
+                warned = True
 
     def __add__(self, other) -> "LazyIteratorChain":
         return LazyIteratorChain(self, other)
@@ -1404,6 +1507,31 @@ class LazyFilter(IteratorNode):
 
     def load_state_dict(self, sd: dict) -> None:
         _try_restore_child_state(self.source, sd.get("source"))
+
+
+def _infinite_repeat_under(source: Any) -> Optional["LazyRepeater"]:
+    """The infinite repeat of an indexed source that ``source`` reads via filters and maps."""
+    while isinstance(source, (LazyFilter, LazyMapper)):
+        source = source.source
+    if (
+        isinstance(source, LazyRepeater)
+        and source.times is None
+        and source.has_constant_time_access
+    ):
+        return source
+    return None
+
+
+def _has_stable_membership(source: Any) -> bool:
+    return getattr(source, "has_stable_membership", False)
+
+
+def _repeat_pass(item: Any) -> Optional[int]:
+    """The :class:`LazyRepeater` pass that ``item`` comes from, if it has a graph origin."""
+    token = get_graph_origin(item)
+    if isinstance(token, tuple) and len(token) == 2 and isinstance(token[0], int):
+        return token[0]
+    return None
 
 
 class LazyMapper(IteratorNode):
@@ -1456,6 +1584,10 @@ class LazyMapper(IteratorNode):
     @property
     def has_constant_time_access(self) -> bool:
         return supports_graph_restore(self.source)
+
+    @property
+    def has_stable_membership(self) -> bool:
+        return _has_stable_membership(self.source)
 
     def __getitem__(self, idx: Any) -> Any:
         graph_token = normalize_graph_token(idx)

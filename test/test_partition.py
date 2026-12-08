@@ -14,7 +14,9 @@ items yielded by all shards equals the full manifest, with no duplicates.
 """
 
 import os
+import warnings
 from contextlib import contextmanager
+from itertools import islice
 
 import pytest
 
@@ -29,6 +31,7 @@ from lhotse.indexing import LazyShuffledRange, create_jsonl_index
 from lhotse.lazy import (
     LazyFilter,
     LazyIndexedManifestIterator,
+    LazyInfiniteApproximateMultiplexer,
     LazyIteratorChain,
     LazyIteratorMultiplexer,
     LazyJsonlIterator,
@@ -1077,3 +1080,242 @@ def test_partitioned_iterator_state_dict_before_iter_is_neutral():
     # No topology recorded → no mismatch error possible; iterates from 0.
     with _env_partition(rank=0, world_size=2):
         assert list(dst.iterate(8)) == [0, 2, 4, 6]
+
+
+# ---------------------------------------------------------------------------
+# Dead partitions: a filter over an infinitely repeated partitioned source
+# ---------------------------------------------------------------------------
+#
+# An 8-row source split into 4 shards gives each shard rows (r, r + 4).
+# The filter below keeps rows 0 and 6, so shards 1 and 3 only have rejected
+# rows ("dead"), shard 0 accepts the first row of each pass and shard 2 accepts
+# the last row of each pass ("sparse" but live).
+#
+# Every predicate is wrapped in a call budget, so a filter that spins over a
+# dead partition fails the test instead of hanging it.
+
+
+def _row_of_id(cut_id: str) -> int:
+    return int(cut_id.split("-")[-1])
+
+
+def _row(cut) -> int:
+    return _row_of_id(cut.id)
+
+
+def _keep_rows_0_and_6(cut) -> bool:
+    return _row(cut) in (0, 6)
+
+
+def _keep_row_3(cut) -> bool:
+    return _row(cut) == 3
+
+
+def _keep_row_5(cut) -> bool:
+    return _row(cut) == 5
+
+
+def _keep_all(cut) -> bool:
+    return True
+
+
+class _CallBudget:
+    """Wraps a predicate and fails once it is called more than ``max_calls`` times."""
+
+    def __init__(self, predicate, max_calls: int = 1000) -> None:
+        self.predicate = predicate
+        self.calls_left = max_calls
+
+    def __call__(self, cut) -> bool:
+        self.calls_left -= 1
+        assert self.calls_left >= 0, "predicate-call budget exhausted: the filter spins"
+        return self.predicate(cut)
+
+
+@pytest.fixture
+def dead_partition_jsonls(tmp_path):
+    small = tmp_path / "small.jsonl"
+    large = tmp_path / "large.jsonl"
+    DummyManifest(CutSet, begin_id=0, end_id=8).to_jsonl(small)
+    DummyManifest(CutSet, begin_id=100, end_id=140).to_jsonl(large)
+    create_jsonl_index(small)
+    create_jsonl_index(large)
+    return small, large
+
+
+def _repeat(path):
+    return LazyRepeater(LazyIndexedManifestIterator(path), preserve_id=True)
+
+
+def _filtered_repeat(path, predicate=_keep_rows_0_and_6):
+    return LazyFilter(_repeat(path), _CallBudget(predicate))
+
+
+def _dead_partition_mux(small, large):
+    return LazyIteratorMultiplexer(
+        _filtered_repeat(small), _filtered_repeat(large, _keep_all), seed=0
+    )
+
+
+def _identity(cut):
+    return cut
+
+
+@pytest.mark.parametrize(
+    "make_pipeline",
+    [
+        lambda path: _filtered_repeat(path),
+        lambda path: LazyFilter(
+            LazyMapper(_repeat(path), _identity), _CallBudget(_keep_rows_0_and_6)
+        ),
+        lambda path: LazyFilter(_filtered_repeat(path), _CallBudget(_keep_all)),
+        lambda path: LazyFilter(
+            _filtered_repeat(path, _keep_all), _CallBudget(_keep_rows_0_and_6)
+        ),
+        lambda path: LazyFilter(
+            LazyRepeater(
+                LazyIteratorChain(LazyIndexedManifestIterator(path)), preserve_id=True
+            ),
+            _CallBudget(_keep_rows_0_and_6),
+        ),
+    ],
+    ids=[
+        "filter",
+        "map_filter",
+        "filter_filter_inner_rejects",
+        "filter_filter_outer_rejects",
+        "unshuffled_chain",
+    ],
+)
+@pytest.mark.parametrize("rank", [1, 3])
+def test_filter_over_infinite_repeat_ends_on_dead_partition(
+    dead_partition_jsonls, rank, make_pipeline
+):
+    small, _ = dead_partition_jsonls
+    with _env_partition(rank=rank, world_size=4):
+        with pytest.warns(UserWarning, match="complete pass"):
+            assert list(make_pipeline(small)) == []
+
+
+def test_filter_over_infinite_repeat_keeps_reshuffled_partition(tmp_path):
+    """``from_files`` reshuffles the partition every pass, so rank 0 of 4 reads
+    rows 0, 1, 2, 3, 2, ... of a 4-row source. Passes without row 3 do not make
+    the source dead: the filter warns once and keeps reading."""
+    path = tmp_path / "cuts.jsonl"
+    DummyManifest(CutSet, begin_id=0, end_id=4).to_jsonl(path)
+    create_jsonl_index(path)
+    with _env_partition(rank=0, world_size=4):
+        cuts = CutSet.from_files([path], indexed=True, seed=0)
+        filtered = cuts.repeat(preserve_id=True).filter(_CallBudget(_keep_row_3))
+        with pytest.warns(UserWarning, match="may change between passes"):
+            assert [_row(c) for c in islice(filtered, 3)] == [3, 3, 3]
+
+
+@pytest.mark.parametrize("rank, row", [(0, 0), (2, 6)])
+def test_filter_over_infinite_repeat_keeps_sparse_partition(
+    dead_partition_jsonls, rank, row
+):
+    small, _ = dead_partition_jsonls
+    with _env_partition(rank=rank, world_size=4):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            ids = [c.id for c in islice(_filtered_repeat(small), 50)]
+    assert ids == [f"dummy-mono-cut-{row:04d}"] * 50
+
+
+def test_multiplexer_keeps_drawing_live_sources_when_partition_is_dead(
+    dead_partition_jsonls,
+):
+    small, large = dead_partition_jsonls
+    with _env_partition(rank=1, world_size=4):
+        mux = _dead_partition_mux(small, large)
+        with pytest.warns(UserWarning, match="complete pass"):
+            ids = [c.id for c in islice(mux, 100)]
+        assert mux.state_dict()["exhausted"] == [True, False]
+    assert len(ids) == 100
+    # Rank 1 of 4 owns rows 101, 105, ..., 137 of the large source.
+    assert set(ids) == {f"dummy-mono-cut-{i:04d}" for i in range(101, 140, 4)}
+
+
+@pytest.mark.parametrize("seed", [0, 1, 3])
+def test_infinite_multiplexer_retires_dead_partition(dead_partition_jsonls, seed):
+    small, large = dead_partition_jsonls
+    with _env_partition(rank=1, world_size=4):
+        mux = LazyInfiniteApproximateMultiplexer(
+            _filtered_repeat(small),
+            _filtered_repeat(large, _keep_all),
+            weights=[0.9, 0.1],
+            seed=seed,
+            max_open_streams=1,
+        )
+        with pytest.warns(UserWarning, match="complete pass"):
+            ids = [c.id for c in islice(mux, 100)]
+    assert len(ids) == 100
+    assert set(ids) == {f"dummy-mono-cut-{i:04d}" for i in range(101, 140, 4)}
+
+
+@pytest.mark.parametrize("n_before", [0, 1, 5, 30])
+def test_multiplexer_resume_with_dead_partition_matches_uninterrupted(
+    dead_partition_jsonls, n_before
+):
+    small, large = dead_partition_jsonls
+    total = 60
+    with _env_partition(rank=1, world_size=4):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            full = [c.id for c in islice(_dead_partition_mux(small, large), total)]
+
+            mux1 = _dead_partition_mux(small, large)
+            it = iter(mux1)
+            first = [next(it).id for _ in range(n_before)]
+            sd = mux1.state_dict()
+
+        mux2 = _dead_partition_mux(small, large)
+        mux2.load_state_dict(sd)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            rest = [c.id for c in islice(mux2, total - n_before)]
+
+    assert first + rest == full
+    if sd["exhausted"] is not None and sd["exhausted"][0]:
+        # The dead branch was ended before the checkpoint: the restored
+        # multiplexer does not read it again.
+        assert not [w for w in caught if "complete pass" in str(w.message)]
+
+
+def test_filter_over_restored_infinite_repeat_does_not_count_the_partial_pass(
+    dead_partition_jsonls,
+):
+    """After a restore the repeater resumes in the middle of a pass. The rest
+    of that pass (rows 6, 7) and the start of the next one (rows 0..4) have no
+    accepted row, but the source is not dead: row 5 is accepted in every pass."""
+    small, _ = dead_partition_jsonls
+
+    def make():
+        return _filtered_repeat(small, _keep_row_5)
+
+    f1 = make()
+    it = iter(f1)
+    assert _row(next(it)) == 5
+    sd = f1.state_dict()
+
+    f2 = make()
+    f2.load_state_dict(sd)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert [_row(c) for c in islice(f2, 5)] == [5] * 5
+
+
+def test_filter_over_infinite_repeat_is_unchanged_when_nothing_is_rejected(
+    dead_partition_jsonls,
+):
+    small, _ = dead_partition_jsonls
+    with _env_partition(rank=1, world_size=4):
+        rep = _repeat(small)
+        filt = LazyFilter(_repeat(small), _keep_all)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            expected = [c.id for c in islice(rep, 21)]
+            actual = [c.id for c in islice(filt, 21)]
+        assert actual == expected
+        assert filt.state_dict() == {"source": rep.state_dict()}

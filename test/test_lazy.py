@@ -5,7 +5,9 @@ we try to leverage 'duration' attribute which is shared by all tested types of i
 """
 
 import random
+import warnings
 from concurrent.futures import ProcessPoolExecutor
+from itertools import islice
 from pathlib import Path
 
 import pytest
@@ -14,6 +16,7 @@ import lhotse.lazy
 from lhotse import CutSet, FeatureSet, RecordingSet, SupervisionSet, combine
 from lhotse.cut.text import TextExample
 from lhotse.lazy import (
+    LazyFilter,
     LazyIteratorChain,
     LazyIteratorMultiplexer,
     LazyJsonlIterator,
@@ -179,6 +182,76 @@ def test_repeat_infinite_terminates_with_empty_iterable():
     repeated_iter = LazyRepeater(data)
     result = list(repeated_iter)
     assert len(result) == 0
+
+
+def _cut_number(cut):
+    return int(cut.id.split("-")[-1])
+
+
+def _two_filters_over_one_repeat(data, times):
+    # Both filters iterate the same repeater object, each with its own iterator.
+    repeat = LazyRepeater(data, times=times, preserve_id=True)
+    return LazyIteratorMultiplexer(
+        LazyFilter(repeat, lambda c: _cut_number(c) == 0),
+        LazyFilter(repeat, lambda c: _cut_number(c) % 2 == 1),
+        seed=0,
+    )
+
+
+@pytest.mark.parametrize("indexed", [False, True])
+def test_filters_sharing_an_infinite_repeat_keep_both_branches(tmp_path, indexed):
+    path = tmp_path / "cuts.jsonl"
+    DummyManifest(CutSet, begin_id=0, end_id=10).to_jsonl(path)
+    data = CutSet.from_file(path, indexed=indexed)
+    # A finite repeat has no dead-source guard and reads the same as an
+    # infinite one for the passes it has.
+    expected = [c.id for c in islice(_two_filters_over_one_repeat(data, 1000), 200)]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        actual = [c.id for c in islice(_two_filters_over_one_repeat(data, None), 200)]
+    assert actual == expected
+
+
+@pytest.mark.parametrize("eager_copy_of_indexed", [False, True])
+def test_random_filter_over_infinite_repeat_of_non_indexed_source_keeps_repeating(
+    tmp_path, eager_copy_of_indexed
+):
+    if eager_copy_of_indexed:
+        # Not indexed, but its items keep the graph origin of the indexed source.
+        path = tmp_path / "cuts.jsonl"
+        DummyManifest(CutSet, begin_id=0, end_id=3).to_jsonl(path)
+        data = CutSet.from_file(path, indexed=True).to_eager()
+    else:
+        data = [1, 2, 3]
+
+    def keep_randomly(x):
+        return rng.random() < 0.2
+
+    def key(x):
+        return getattr(x, "id", x)
+
+    rng = random.Random(0)
+    finite = LazyFilter(LazyRepeater(data, times=10**6), keep_randomly)
+    expected = [key(x) for x in islice(finite, 1000)]
+    rng = random.Random(0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        infinite = LazyFilter(LazyRepeater(data), keep_randomly)
+        actual = [key(x) for x in islice(infinite, 1000)]
+    assert len(actual) == 1000
+    assert actual == expected
+
+
+def test_filter_over_finite_repeat_is_unchanged():
+    # Not an infinite repeat: every pass is read.
+    seen = []
+
+    def reject_and_record(x):
+        seen.append(x)
+        return False
+
+    assert list(LazyFilter(LazyRepeater([1, 2], times=3), reject_and_record)) == []
+    assert seen == [1, 2] * 3
 
 
 @pytest.mark.parametrize(
