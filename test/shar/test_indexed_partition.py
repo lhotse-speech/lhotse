@@ -187,3 +187,26 @@ def test_indexed_shar_partition_works_with_shuffle(indexed_shar_dir, shuffle):
         ), f"rank {rank} overlaps: {sorted(union & ids)} (shuffle={shuffle})"
         union |= ids
     assert union == expected
+
+
+@pytest.mark.parametrize("shuffle", [False, True])
+def test_filter_over_infinite_repeat_of_indexed_shar_ends_on_dead_partition(
+    indexed_shar_dir, shuffle
+):
+    """Every pass of a rank reads the same 4 of the 16 cuts, so a filter that
+    rejects them all ends after two complete passes instead of spinning."""
+    calls = []
+
+    def reject(cut) -> bool:
+        calls.append(cut.id)
+        assert len(calls) <= 100, "predicate-call budget exhausted: the filter spins"
+        return False
+
+    with _env_partition(rank=1, world_size=4):
+        source = LazyIndexedSharIterator(
+            in_dir=indexed_shar_dir, shuffle=shuffle, seed=42
+        )
+        filtered = CutSet(source).repeat(preserve_id=True).filter(reject)
+        with pytest.warns(UserWarning, match="ending iteration"):
+            assert list(filtered) == []
+    assert len(calls) == 9

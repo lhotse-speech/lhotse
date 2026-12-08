@@ -1090,6 +1090,9 @@ def test_partitioned_iterator_state_dict_before_iter_is_neutral():
 # The filter below keeps rows 0 and 6, so shards 1 and 3 only have rejected
 # rows ("dead"), shard 0 accepts the first row of each pass and shard 2 accepts
 # the last row of each pass ("sparse" but live).
+#
+# Every predicate is wrapped in a call budget, so a filter that spins over a
+# dead partition fails the test instead of hanging it.
 
 
 def _row_of_id(cut_id: str) -> int:
@@ -1104,12 +1107,29 @@ def _keep_rows_0_and_6(cut) -> bool:
     return _row(cut) in (0, 6)
 
 
+def _keep_row_3(cut) -> bool:
+    return _row(cut) == 3
+
+
 def _keep_row_5(cut) -> bool:
     return _row(cut) == 5
 
 
 def _keep_all(cut) -> bool:
     return True
+
+
+class _CallBudget:
+    """Wraps a predicate and fails once it is called more than ``max_calls`` times."""
+
+    def __init__(self, predicate, max_calls: int = 1000) -> None:
+        self.predicate = predicate
+        self.calls_left = max_calls
+
+    def __call__(self, cut) -> bool:
+        self.calls_left -= 1
+        assert self.calls_left >= 0, "predicate-call budget exhausted: the filter spins"
+        return self.predicate(cut)
 
 
 @pytest.fixture
@@ -1128,7 +1148,7 @@ def _repeat(path):
 
 
 def _filtered_repeat(path, predicate=_keep_rows_0_and_6):
-    return LazyFilter(_repeat(path), predicate)
+    return LazyFilter(_repeat(path), _CallBudget(predicate))
 
 
 def _dead_partition_mux(small, large):
@@ -1146,16 +1166,25 @@ def _identity(cut):
     [
         lambda path: _filtered_repeat(path),
         lambda path: LazyFilter(
-            LazyMapper(_repeat(path), _identity), _keep_rows_0_and_6
+            LazyMapper(_repeat(path), _identity), _CallBudget(_keep_rows_0_and_6)
         ),
-        lambda path: LazyFilter(_filtered_repeat(path), _keep_all),
-        lambda path: LazyFilter(_filtered_repeat(path, _keep_all), _keep_rows_0_and_6),
+        lambda path: LazyFilter(_filtered_repeat(path), _CallBudget(_keep_all)),
+        lambda path: LazyFilter(
+            _filtered_repeat(path, _keep_all), _CallBudget(_keep_rows_0_and_6)
+        ),
+        lambda path: LazyFilter(
+            LazyRepeater(
+                LazyIteratorChain(LazyIndexedManifestIterator(path)), preserve_id=True
+            ),
+            _CallBudget(_keep_rows_0_and_6),
+        ),
     ],
     ids=[
         "filter",
         "map_filter",
         "filter_filter_inner_rejects",
         "filter_filter_outer_rejects",
+        "unshuffled_chain",
     ],
 )
 @pytest.mark.parametrize("rank", [1, 3])
@@ -1166,6 +1195,20 @@ def test_filter_over_infinite_repeat_ends_on_dead_partition(
     with _env_partition(rank=rank, world_size=4):
         with pytest.warns(UserWarning, match="complete pass"):
             assert list(make_pipeline(small)) == []
+
+
+def test_filter_over_infinite_repeat_keeps_reshuffled_partition(tmp_path):
+    """``from_files`` reshuffles the partition every pass, so rank 0 of 4 reads
+    rows 0, 1, 2, 3, 2, ... of a 4-row source. Passes without row 3 do not make
+    the source dead: the filter warns once and keeps reading."""
+    path = tmp_path / "cuts.jsonl"
+    DummyManifest(CutSet, begin_id=0, end_id=4).to_jsonl(path)
+    create_jsonl_index(path)
+    with _env_partition(rank=0, world_size=4):
+        cuts = CutSet.from_files([path], indexed=True, seed=0)
+        filtered = cuts.repeat(preserve_id=True).filter(_CallBudget(_keep_row_3))
+        with pytest.warns(UserWarning, match="may change between passes"):
+            assert [_row(c) for c in islice(filtered, 3)] == [3, 3, 3]
 
 
 @pytest.mark.parametrize("rank, row", [(0, 0), (2, 6)])

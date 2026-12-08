@@ -346,6 +346,16 @@ For example:
 * a repeater may use ``(repeat_idx, child_token)``
 * an indexed Shar iterator may use ``(global_idx, shar_epoch)``
 
+A fourth property, ``has_stable_membership``, is ``True`` when every pass over
+the node yields the same items, in any order, i.e. its DP rank / worker slice
+does not change between passes. ``LazyIndexedManifestIterator`` and
+``LazyIndexedSharIterator`` set it; ``LazyIteratorChain`` sets it only without
+``shuffle_iters``, because the global shuffle draws a new slice every pass;
+``LazyFilter`` and ``LazyMapper`` delegate to their source. A ``LazyFilter``
+over an infinite ``repeat()`` ends with a warning after a complete pass accepts
+no item only when the repeated source has stable membership; otherwise it warns
+once and keeps reading.
+
 Property summary for built-in iterators
 ---------------------------------------
 

@@ -194,3 +194,24 @@ def test_infinite_mux_keeps_reading_open_stream_after_every_source_is_retired(se
         _Once(range(1000)), [], seed=seed, max_open_streams=2
     )
     assert list(mux) == list(range(1000))
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2, 3])
+@pytest.mark.parametrize(
+    "make_sources, weights, max_open_streams, expected",
+    [
+        (lambda: ([], [7]), [1, 0], 1, []),
+        (lambda: (_Once(range(100)), [], [7]), [1, 1, 0], 2, list(range(100))),
+    ],
+    ids=["nothing_open", "drains_open_stream"],
+)
+def test_infinite_mux_never_opens_zero_weight_sources(
+    seed, make_sources, weights, max_open_streams, expected
+):
+    mux = LazyInfiniteApproximateMultiplexer(
+        *make_sources(),
+        weights=weights,
+        seed=seed,
+        max_open_streams=max_open_streams,
+    )
+    assert list(mux) == expected
