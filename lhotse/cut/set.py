@@ -4226,6 +4226,13 @@ class LazyCutMixer(IteratorNode):
             self.duration if self.duration is not None else cut.duration - 0.05,
             ndigits=8,
         )
+        if (
+            self.duration is None
+            and compute_num_samples(target_mixed_duration, cut.sampling_rate) <= 0
+        ):
+            # A cut of about 50ms or less has no room for that margin: mix noise
+            # over its whole duration (truncate() needs at least one sample).
+            target_mixed_duration = cut.duration
         # Actual mixing
         to_mix = self._next_mix_in_cut(rng)
         to_mix = self._maybe_truncate_cut(to_mix, target_mixed_duration, rng)
@@ -4327,7 +4334,12 @@ class LazyCutMixer(IteratorNode):
     def _maybe_truncate_cut(
         self, cut: Cut, target_duration: Seconds, rng: random.Random
     ) -> Cut:
-        if self.random_mix_offset and cut.duration > target_duration:
+        if (
+            self.random_mix_offset
+            and cut.duration > target_duration
+            # A target with no samples leaves no room for a random offset.
+            and compute_num_samples(target_duration, cut.sampling_rate) > 0
+        ):
             cut = cut.truncate(
                 offset=rng.uniform(0, cut.duration - target_duration),
                 duration=target_duration,
