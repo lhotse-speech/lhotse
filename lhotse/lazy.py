@@ -1590,10 +1590,12 @@ class LazyFlattener(IteratorNode):
                 start_inner=self._inner_position,
             )
         self._restored = False
+        # Walks the whole source graph; evaluate once per pass, not per item.
+        is_checkpointable = self.is_checkpointable
         for cuts in self.source:
             outer_token = (
                 require_graph_origin(cuts, "LazyFlattener", "outer collections")
-                if self.is_checkpointable
+                if is_checkpointable
                 else None
             )
             yield from self._iter_collection(cuts, outer_token)
