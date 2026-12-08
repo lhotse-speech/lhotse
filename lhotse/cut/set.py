@@ -16,6 +16,7 @@ from typing import (
     Dict,
     FrozenSet,
     Iterable,
+    Iterator,
     List,
     Literal,
     NoReturn,
@@ -4053,9 +4054,6 @@ class LazyCutMixer(IteratorNode):
         don't want to keep seeing the same noise examples. Enabled by default.
     """
 
-    # Set by ``__getitem__`` once the source graph supports constant-time access.
-    _getitem_supported = False
-
     def __init__(
         self,
         cuts: "CutSet",
@@ -4088,7 +4086,6 @@ class LazyCutMixer(IteratorNode):
         self._rng_state = None
         self._rng = None
         self._iteration_seed = None
-        self._mix_in_iter = None
 
         assert 0.0 <= self.mix_prob <= 1.0
         assert self.duration is None or self.duration > 0
@@ -4157,7 +4154,7 @@ class LazyCutMixer(IteratorNode):
 
         # Walks the noise graph; evaluate once per pass, not per noise draw.
         if self._noise_is_indexed():
-            self._mix_in_iter = None
+            mix_in_iter = None
         else:
             if self.mix_in_cuts.is_lazy:
                 # For non-indexed noise we keep the approximate-shuffle behavior.
@@ -4172,7 +4169,7 @@ class LazyCutMixer(IteratorNode):
                     while True:
                         yield from self.mix_in_cuts.shuffle(rng=rng)
 
-            self._mix_in_iter = iter(noise_gen())
+            mix_in_iter = iter(noise_gen())
 
         for cut in self.source:
             if has_constant_time_access:
@@ -4183,9 +4180,12 @@ class LazyCutMixer(IteratorNode):
                         "to support constant-time reconstruction."
                     )
                 item_rng = self._make_item_rng(source_token, iteration_seed)
-                cut = attach_graph_origin(self._mix_one(cut, item_rng), source_token)
+                cut = attach_graph_origin(
+                    self._mix_one(cut, item_rng, mix_in_iter=mix_in_iter),
+                    source_token,
+                )
             else:
-                cut = self._mix_one(cut, rng)
+                cut = self._mix_one(cut, rng, mix_in_iter=mix_in_iter)
             yield cut
 
     def _noise_is_indexed(self) -> bool:
@@ -4193,13 +4193,14 @@ class LazyCutMixer(IteratorNode):
             self._mix_in_source, "is_indexed", False
         ) and supports_graph_restore(self._mix_in_source, require_length=True)
 
-    def _next_mix_in_cut(self, rng: random.Random) -> Cut:
-        # ``__iter__`` creates a noise iterator only for noise without constant-time
-        # access, and ``__getitem__`` requires constant-time access.
-        if self._mix_in_iter is None:
+    def _next_mix_in_cut(
+        self, rng: random.Random, mix_in_iter: Optional[Iterator[Cut]]
+    ) -> Cut:
+        # Without a streaming noise iterator, draw indexed noise with ``rng``.
+        if mix_in_iter is None:
             idx = rng.randrange(len(self._mix_in_source))
             return self._mix_in_source[idx]
-        return next(self._mix_in_iter)
+        return next(mix_in_iter)
 
     def _resolve_iteration_seed(self, iteration_idx: int) -> int:
         from lhotse.dataset.dataloading import resolve_seed
@@ -4221,7 +4222,12 @@ class LazyCutMixer(IteratorNode):
     def _make_item_rng(self, source_token: Any, iteration_seed: int) -> random.Random:
         return random.Random(self._combine_seed(iteration_seed, source_token))
 
-    def _mix_one(self, cut: Cut, rng: random.Random) -> Cut:
+    def _mix_one(
+        self,
+        cut: Cut,
+        rng: random.Random,
+        mix_in_iter: Optional[Iterator[Cut]] = None,
+    ) -> Cut:
         # Check whether we're going to mix something into the current cut
         # or pass it through unchanged.
         if not is_cut(cut) or rng.uniform(0.0, 1.0) > self.mix_prob:
@@ -4237,7 +4243,7 @@ class LazyCutMixer(IteratorNode):
             ndigits=8,
         )
         # Actual mixing
-        to_mix = self._next_mix_in_cut(rng)
+        to_mix = self._next_mix_in_cut(rng, mix_in_iter)
         to_mix = self._maybe_truncate_cut(to_mix, target_mixed_duration, rng)
         mixed = cut.mix(
             other=to_mix, snr=cut_snr, preserve_id=self.preserve_id, tag=self.tag
@@ -4252,7 +4258,7 @@ class LazyCutMixer(IteratorNode):
         # Note: we subtract 0.05s (50ms) from the target duration to avoid edge cases
         #       where we mix in some noise cut that effectively has 0 frames of features.
         while mixed_in_duration < target_mixed_duration - 0.05:
-            to_mix = self._next_mix_in_cut(rng)
+            to_mix = self._next_mix_in_cut(rng, mix_in_iter)
             to_mix = self._maybe_truncate_cut(
                 to_mix, target_mixed_duration - mixed_in_duration, rng
             )
@@ -4277,18 +4283,20 @@ class LazyCutMixer(IteratorNode):
         )
 
     def __getitem__(self, idx: Any) -> Cut:
-        # Graph restore calls this once per buffered item, and the capability check
-        # walks the whole source graph. Graph nodes are not rewired after
-        # construction, so a positive answer is kept; ``seed`` is a public
-        # attribute, so a ``random.Random`` seed is checked on every call.
-        if isinstance(self.seed, random.Random) or not self._getitem_supported:
-            if not self.has_constant_time_access:
-                raise TypeError(
-                    "LazyCutMixer only supports __getitem__ when both the source and "
-                    "mix-in cuts provide constant-time indexed access."
-                )
-            self._getitem_supported = True
-        graph_token = normalize_graph_token(idx)
+        if not self.has_constant_time_access:
+            raise TypeError(
+                "LazyCutMixer only supports __getitem__ when both the source and "
+                "mix-in cuts provide constant-time indexed access."
+            )
+        return self._restore_from_token(idx)
+
+    def _restore_from_token(self, token: Any) -> Cut:
+        """
+        Reconstruct the item for a graph token, drawing indexed noise.
+        Unlike ``__getitem__``, it does not check ``has_constant_time_access``
+        (a walk of the whole source graph); the caller must have checked it.
+        """
+        graph_token = normalize_graph_token(token)
         iteration_seed = (
             self._iteration_seed
             if self._iteration_seed is not None

@@ -454,6 +454,57 @@ class TestIndexedSamplerStateCapture:
 
         iter(sampler2)
 
+    def test_dynamic_bucketing_mix_restore_checks_mixer_once(
+        self, tmp_path, monkeypatch
+    ):
+        from lhotse.cut.set import LazyCutMixer
+
+        # ``has_constant_time_access`` walks the whole source graph, so checking
+        # it per buffered cut makes restore cost grow with the graph size.
+        calls = []
+        has_constant_time_access = LazyCutMixer.has_constant_time_access
+        monkeypatch.setattr(
+            LazyCutMixer,
+            "has_constant_time_access",
+            property(
+                lambda self: calls.append(1) or has_constant_time_access.fget(self)
+            ),
+        )
+        DummyManifest(CutSet, begin_id=0, end_id=80).to_jsonl(tmp_path / "speech.jsonl")
+        DummyManifest(CutSet, begin_id=100, end_id=110).to_jsonl(
+            tmp_path / "noise.jsonl"
+        )
+
+        def make_sampler():
+            speech = CutSet.from_file(tmp_path / "speech.jsonl", indexed=True)
+            noise = CutSet.from_file(tmp_path / "noise.jsonl", indexed=True)
+            mixed = speech.mix(noise, snr=(10, 20), seed=0, preserve_id="left")
+            return DynamicBucketingSampler(
+                mixed, max_cuts=4, num_buckets=2, buffer_size=40, shuffle=True, seed=0
+            )
+
+        expected = [[c.to_dict() for c in batch] for batch in make_sampler()]
+        sampler1 = make_sampler()
+        next(iter(sampler1))
+        sd = deepcopy(sampler1.state_dict())
+        assert sum(map(len, sd["bucketer_state"]["bucket_tokens"])) == 40
+
+        sampler2 = make_sampler()
+        calls.clear()
+        sampler2.load_state_dict(sd)
+        iter(sampler2)
+        restored = [[c.to_dict() for c in next(sampler2)]]
+
+        # One check each in load_state_dict, in the restore of the 40 buffered
+        # cuts, and in the mixer's next pass, which refills the buffer.
+        assert len(calls) == 3
+        while True:
+            try:
+                restored.append([c.to_dict() for c in next(sampler2)])
+            except StopIteration:
+                break
+        assert restored == expected[1:]
+
     def test_dynamic_bucketing_indexed_restore_restore_preserves_diagnostics(
         self, tmp_path
     ):

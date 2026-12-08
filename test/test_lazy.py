@@ -380,19 +380,6 @@ def test_cut_set_mixing_checks_constant_time_access_once_per_pass(
     assert len(count_constant_time_access_checks) == 1
 
 
-def test_cut_set_mixing_getitem_checks_constant_time_access_once(
-    tmp_path, count_constant_time_access_checks
-):
-    mixed = indexed_mix(tmp_path)
-    expected = list(mixed)
-    count_constant_time_access_checks.clear()
-
-    restored = [mixed.data[get_graph_origin(c)] for c in expected]
-
-    assert len(count_constant_time_access_checks) == 1
-    assert [c.to_dict() for c in restored] == [c.to_dict() for c in expected]
-
-
 def test_cut_set_mixing_getitem_rejects_non_indexed_source(tmp_path):
     speech = DummyManifest(CutSet, begin_id=0, end_id=4)
     speech.to_jsonl(tmp_path / "speech.jsonl")
@@ -429,3 +416,24 @@ def test_cut_set_mixing_getitem_rejects_random_seed_set_later(tmp_path):
 
     with pytest.raises(TypeError, match="constant-time indexed access"):
         mixed.data[token]
+
+
+def test_cut_set_mixing_getitem_ignores_streaming_noise_iterator(tmp_path):
+    DummyManifest(CutSet, begin_id=0, end_id=40).to_jsonl(tmp_path / "speech.jsonl")
+    DummyManifest(CutSet, begin_id=100, end_id=110).to_jsonl(tmp_path / "noise.jsonl")
+
+    def build(inner_seed):
+        speech = CutSet.from_file(tmp_path / "speech.jsonl", indexed=True)
+        noise = CutSet.from_file(tmp_path / "noise.jsonl", indexed=True)
+        # A random.Random seed disables constant-time access of the nested mixer,
+        # so the outer mixer streams its noise until the seed is replaced.
+        nested_noise = noise.mix(noise, seed=inner_seed, preserve_id="left")
+        return speech.mix(nested_noise, snr=(10, 20), seed=0, preserve_id="left")
+
+    mixed = build(inner_seed=random.Random(1))
+    next(iter(mixed))
+    mixed.data.mix_in_cuts.data.seed = 3
+    expected = build(inner_seed=3).data[0].to_dict()
+
+    assert mixed.data.has_constant_time_access
+    assert [mixed.data[0].to_dict() for _ in range(5)] == [expected] * 5

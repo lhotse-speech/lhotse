@@ -26,6 +26,7 @@ import torch
 
 from lhotse import CutSet, Seconds
 from lhotse.cut import Cut
+from lhotse.cut.set import LazyCutMixer
 from lhotse.dataset.dataloading import resolve_seed
 from lhotse.dataset.sampling.base import (
     CutSampler,
@@ -683,16 +684,24 @@ class DynamicBucketer:
             item, "DynamicBucketer checkpoint", "buffered items"
         )
 
+    @staticmethod
+    def _restore_lookup(source: Any) -> Callable[[Any], Cut]:
+        """Choose the token lookup for a source validated for the current restore."""
+        if isinstance(source, LazyCutMixer):
+            # ``__getitem__`` would walk the whole source graph again for every token.
+            return source._restore_from_token
+        return source.__getitem__
+
     def _restore_item_token(
-        self, token: Any, source: Any, source_is_restorable: bool
+        self, token: Any, lookup: Optional[Callable[[Any], Cut]]
     ) -> Cut:
-        if not source_is_restorable:
+        if lookup is None:
             raise RuntimeError(
                 "DynamicBucketer checkpoint captured a graph-local restore token, "
                 "but the current iterator graph does not support constant-time "
                 "restoration."
             )
-        return source[token]
+        return lookup(token)
 
     # ------------------------------------------------------------------
     # State save / restore for O(1) indexed checkpoint
@@ -792,27 +801,20 @@ class DynamicBucketer:
                 "DynamicBucketer checkpoint is inconsistent: "
                 f"saved {len(bucket_tokens)} buckets, expected {len(self.buckets)}."
             )
-        source_capabilities = self._restore_source_capabilities()
+        lookups = [
+            self._restore_lookup(source) if source_is_restorable else None
+            for source, source_is_restorable in zip(
+                self.restore_sources or (), self._restore_source_capabilities()
+            )
+        ]
         for bucket, tokens in zip(self.buckets, bucket_tokens):
             with bucket.mutex:
                 bucket.queue.clear()
             for item_tokens in tokens:
                 items = []
                 for cut_idx, token in enumerate(item_tokens):
-                    source = (
-                        self.restore_sources[cut_idx]
-                        if self.restore_sources is not None
-                        and cut_idx < len(self.restore_sources)
-                        else None
-                    )
-                    source_is_restorable = (
-                        source_capabilities[cut_idx]
-                        if cut_idx < len(source_capabilities)
-                        else False
-                    )
-                    items.append(
-                        self._restore_item_token(token, source, source_is_restorable)
-                    )
+                    lookup = lookups[cut_idx] if cut_idx < len(lookups) else None
+                    items.append(self._restore_item_token(token, lookup))
                 # Match the runtime ingestion format (`zip(*sources)` always
                 # yields tuples, even for the 1-source case), so the queue is
                 # type-uniform across initial fill, refill, and restore.
