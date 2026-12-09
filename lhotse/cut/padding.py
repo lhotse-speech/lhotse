@@ -14,6 +14,7 @@ from lhotse.utils import (
     LOG_EPSILON,
     Pathlike,
     Seconds,
+    add_durations,
     compute_num_frames,
     compute_num_samples,
     fastcopy,
@@ -158,7 +159,14 @@ class PaddingCut(Cut):
         preserve_id: bool = False,
         **kwargs,
     ) -> "PaddingCut":
-        new_duration = self.duration - offset if duration is None else duration
+        remaining_duration = add_durations(
+            self.duration, -offset, sampling_rate=self.sampling_rate
+        )
+        new_duration = (
+            remaining_duration
+            if duration is None
+            else min(duration, remaining_duration)
+        )
         assert new_duration > 0.0
         return fastcopy(
             self,
