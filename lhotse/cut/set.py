@@ -2132,8 +2132,12 @@ class CutSet(Serializable, AlgorithmMixin):
         # Non-parallel execution
         if executor is None and num_jobs == 1:
             if progress_bar:
+                try:
+                    total = len(self)
+                except TypeError:
+                    total = None
                 progress = partial(
-                    tqdm, desc="Extracting and storing features", total=len(self)
+                    tqdm, desc="Extracting and storing features", total=total
                 )
 
             with storage_type(storage_path) as storage:
