@@ -860,15 +860,17 @@ class Cut:
         so you might want to use either filter or pad the results.
 
         :param duration: Desired duration of the new cuts in seconds.
-        :param hop: Shift between the windows in the new cuts in seconds.
+        :param hop: Positive shift between windows in seconds. Defaults to ``duration``.
         :param keep_excessive_supervisions: bool. When a cut is truncated in the
             middle of a supervision segment, should the supervision be kept.
         :return: a list of cuts made from shorter duration windows.
         """
         from .set import CutSet
 
-        if not hop:
+        if hop is None:
             hop = duration
+        if hop <= 0:
+            raise ValueError(f"hop must be positive, got {hop}")
 
         if self.has_video:
             assert (duration * self.video.fps).is_integer(), (

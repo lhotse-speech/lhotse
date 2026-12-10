@@ -1597,14 +1597,12 @@ class CutSet(Serializable, AlgorithmMixin):
         use either ``.filter()`` or ``.pad()`` afterwards to obtain a uniform duration ``CutSet``.
 
         :param duration: Desired duration of the new cuts in seconds.
-        :param hop: Shift between the windows in the new cuts in seconds.
+        :param hop: Positive shift between windows in seconds. Defaults to ``duration``.
         :param keep_excessive_supervisions: bool. When a cut is truncated in the middle of a supervision segment,
             should the supervision be kept.
         :param num_jobs: The number of parallel workers.
         :return: a new CutSet with cuts made from shorter duration windows.
         """
-        if not hop:
-            hop = duration
         if num_jobs == 1:
             return CutSet(
                 LazyFlattener(
