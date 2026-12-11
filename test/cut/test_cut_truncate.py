@@ -479,3 +479,42 @@ def test_cut_into_windows_has_no_empty_last_window(duration):
     for cuts in (windows, balanced):
         assert len(cuts) == expected
         assert all(c.duration > 0 for c in cuts)
+
+
+@pytest.mark.parametrize(
+    ["cut_start", "expected_supervision", "expected_alignment"],
+    [
+        (2.0, (0.5, 1.5), [("a", 2.5, 1.0), ("b", 3.5, 0.5)]),
+        (3.0, (0.0, 1.5), [("a", 3.0, 0.5), ("b", 3.5, 1.0)]),
+    ],
+)
+def test_trimmed_supervisions_keep_alignments_of_cut_with_offset(
+    cut_start, expected_supervision, expected_alignment
+):
+    from lhotse.supervision import AlignmentItem
+
+    # Alignment items are relative to the recording, supervisions to the cut.
+    recording = dummy_recording(0, duration=10.0)
+    cut = recording.to_cut()
+    cut.supervisions = [
+        SupervisionSegment(
+            id="sup",
+            recording_id=recording.id,
+            start=2.5,
+            duration=2.0,
+            alignment={
+                "word": [
+                    AlignmentItem("a", start=2.5, duration=1.0),
+                    AlignmentItem("b", start=3.5, duration=1.0),
+                ]
+            },
+        )
+    ]
+    cut = cut.truncate(offset=cut_start, duration=2.0)
+
+    trimmed = cut.trimmed_supervisions[0]
+    assert (trimmed.start, trimmed.duration) == expected_supervision
+    assert trimmed.alignment["word"] == [
+        AlignmentItem(symbol, start=start, duration=duration)
+        for symbol, start, duration in expected_alignment
+    ]
