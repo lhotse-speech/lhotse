@@ -264,7 +264,13 @@ class Cut:
             could result in corrupted training data. This is because a part of the transcript
             might actually reside outside of the cut.
         """
-        return [s.trim(self.duration) for s in self.supervisions]
+        # Alignment items are relative to the recording, so trim in recording time.
+        return [
+            s.with_offset(self.start)
+            .trim(end=self.end, start=self.start)
+            .with_offset(-self.start)
+            for s in self.supervisions
+        ]
 
     def split(self, timestamp: Seconds) -> Tuple["Cut", "Cut"]:
         """
