@@ -720,7 +720,7 @@ class Wav2MFCC(Wav2FFT):
 
         # log_e is not None is needed by torchscript
         if self.use_energy and log_e is not None:
-            mfcc[:, 0] = log_e
+            mfcc[:, :, 0] = log_e
 
         return mfcc
 

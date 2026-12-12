@@ -66,6 +66,17 @@ def test_wav2mfcc(deterministic_rng):
     assert y.dtype == torch.float32
 
 
+@pytest.mark.parametrize("num_samples", [400, 2320, 16000])  # 1, 13, 100 frames
+def test_wav2mfcc_use_energy_replaces_c0(deterministic_rng, num_samples):
+    x = torch.randn(2, num_samples, dtype=torch.float32)
+    _, log_e = Wav2Win(snip_edges=True, return_log_energy=True)(x)
+    y = Wav2MFCC(snip_edges=True, use_energy=True)(x)
+    y_no_energy = Wav2MFCC(snip_edges=True)(x)
+    assert y.shape == y_no_energy.shape == torch.Size([2, log_e.shape[1], 13])
+    assert torch.equal(y[:, :, 0], log_e)
+    assert torch.equal(y[:, :, 1:], y_no_energy[:, :, 1:])
+
+
 def test_strided_waveform_batch_streaming_snip_edges_false(deterministic_rng):
     x = torch.arange(16000).unsqueeze(0)
     window_length = 400
