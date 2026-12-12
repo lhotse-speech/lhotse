@@ -81,6 +81,18 @@ def test_supervision_with_alignment(external_supervision_set, type="word"):
     assert sup_ali.alignment["word"] == ali
 
 
+@pytest.mark.parametrize("kind", ["word", "phone"])
+def test_with_alignment_preserves_original_segment(kind):
+    words = [AlignmentItem("a", 0, 1.0, score=0.8)]
+    sup = dummy_supervision(0, alignment={"word": words})
+    updated = [AlignmentItem("a", 0, 0.9, score=0.95)]
+
+    result = sup.with_alignment(kind, updated)
+
+    assert sup.alignment == {"word": words}
+    assert result.alignment == {"word": words, kind: updated}
+
+
 def test_alignment_serialize_deserialize():
     item = AlignmentItem("ciao", start=0, duration=2.0, score=0.96)
     item_rec = AlignmentItem.deserialize(item.serialize())
