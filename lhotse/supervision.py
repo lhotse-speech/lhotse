@@ -235,9 +235,8 @@ class SupervisionSegment(CustomFieldMixin):
     def with_alignment(
         self, kind: str, alignment: List[AlignmentItem]
     ) -> "SupervisionSegment":
-        alis = self.alignment
-        if alis is None:
-            alis = {}
+        """Return a copy with the given alignment added or replaced."""
+        alis = self.alignment.copy() if self.alignment is not None else {}
         alis[kind] = alignment
         return fastcopy(self, alignment=alis)
 
