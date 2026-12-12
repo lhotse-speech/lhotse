@@ -10,9 +10,16 @@ from pathlib import Path
 
 import pytest
 
+import lhotse.lazy
 from lhotse import CutSet, FeatureSet, RecordingSet, SupervisionSet, combine
 from lhotse.cut.text import TextExample
-from lhotse.lazy import LazyJsonlIterator, LazyRepeater, LazyTxtIterator
+from lhotse.lazy import (
+    LazyIteratorChain,
+    LazyIteratorMultiplexer,
+    LazyJsonlIterator,
+    LazyRepeater,
+    LazyTxtIterator,
+)
 from lhotse.testing.dummies import DummyManifest, as_lazy, dummy_cut
 from lhotse.testing.fixtures import with_dill_enabled
 from lhotse.utils import fastcopy, is_module_available
@@ -328,3 +335,30 @@ def test_lazy_txt_iterator_raw_text(tmp_path: Path):
     # Can be iterated again
     texts = [t for t in it]
     assert texts == ["a", "b", "c"]
+
+
+@pytest.mark.parametrize(
+    "make_node",
+    [
+        lambda a, b: LazyIteratorChain(a, b),
+        lambda a, b: LazyIteratorMultiplexer(a, b, seed=0),
+    ],
+    ids=["chain", "mux"],
+)
+def test_iteration_checks_constant_time_access_once_per_pass(make_node, monkeypatch):
+    # ``has_constant_time_access`` walks the whole source graph, so checking it per item makes
+    # iteration cost grow with the graph size for every item.
+    calls = []
+    supports_graph_restore = lhotse.lazy.supports_graph_restore
+    monkeypatch.setattr(
+        lhotse.lazy,
+        "supports_graph_restore",
+        lambda *args, **kwargs: calls.append(1)
+        or supports_graph_restore(*args, **kwargs),
+    )
+    a = DummyManifest(CutSet, begin_id=0, end_id=50).data
+    b = DummyManifest(CutSet, begin_id=50, end_id=100).data
+    node = make_node(a, b)
+
+    assert len(list(node)) == 100
+    assert len(calls) == 1

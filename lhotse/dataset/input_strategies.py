@@ -1,4 +1,5 @@
 import logging
+import os
 from concurrent.futures import Executor, ThreadPoolExecutor
 from functools import lru_cache
 from typing import Callable, Dict, List, Optional, Tuple, Type, TypeVar, Union
@@ -543,3 +544,9 @@ def _get_executor(
     if max_workers <= 0:
         return None
     return executor_type(max_workers=max_workers)
+
+
+# A forked child inherits the cached pool but not its threads, so work submitted
+# there would never run. Start each child with an empty cache.
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_get_executor.cache_clear)

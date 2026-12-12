@@ -33,17 +33,14 @@ class IterableDatasetWrapper(torch.utils.data.IterableDataset):
     A wrapper that creates an iterable-style dataset out of a map-style dataset and a
     :class:`~lhotse.dataset.sampling.base.CutSampler`.
 
-    It's intended use is for training with cuts (:class:`~lhotse.cut.Cut`) that contain
-    binary data instead of paths/urls/keys pointing to an external storage.
-    Currently, we support this kind of dataloading using WebDataset library
-    (to export a :class:`~lhotse.CutSet` into WebDataset tarball format,
-    see :func:`lhotse.dataset.webdataset.export_to_webdataset`).
+    Use this wrapper to train with cuts read sequentially from Lhotse Shar shards.
+    See :meth:`~lhotse.cut.CutSet.to_shar` to export a CutSet in this format.
 
     .. caution: With an iterable-style dataset, the sampler replicas exist in the
         dataloading worker subprocesses. That means unless you take extra steps to avoid
         data duplication, it may happen that each worker returns exactly the same data.
-        This problem is avoided with WebDataset by using sharding -- we let WebDataset
-        subset the shards visible in each subprocess (and each node in multi-GPU DDP training).
+        Use ``split_for_dataloading=True`` with :meth:`~lhotse.cut.CutSet.from_shar`
+        to partition shards across distributed ranks and DataLoader workers.
 
     .. note: If you are going to use this class with ``persistent_workers=True`` option of
         ``torch.utils.data.DataLoader``, set ``auto_increment_epoch=True`` argument.
@@ -53,16 +50,15 @@ class IterableDatasetWrapper(torch.utils.data.IterableDataset):
 
         >>> from lhotse import CutSet
         >>> from lhotse.dataset import K2SpeechRecognitionDataset, DynamicCutSampler
-        >>> # Preparing data -- WebDataset takes care of sharding and de-duplicating data
-        >>> cuts = CutSet.from_webdataset(
-        ...     "data/shard-{000000..000321}.tar",
+        >>> cuts = CutSet.from_shar(
+        ...     in_dir="data/train_shar",
         ...     shuffle_shards=True,
-        ...     split_on_workers=True,
-        ...     split_on_nodes=True,
+        ...     split_for_dataloading=True,
         ... )
         >>> dataset = K2SpeechRecognitionDataset()
-        >>> sampler = DynamicCutSampler(cuts, max_duration=200, shuffle=True)
-        >>> # Creating terable dataset wrapper
+        >>> sampler = DynamicCutSampler(
+        ...     cuts, max_duration=200, shuffle=True, rank=0, world_size=1
+        ... )
         >>> iter_dset = IterableDatasetWrapper(dataset, sampler)
         >>> dloader = torch.utils.data.DataLoader(iter_dset, batch_size=None, num_workers=2)
         >>> # Training loop
@@ -102,8 +98,7 @@ class IterableDatasetWrapper(torch.utils.data.IterableDataset):
         self.epoch = epoch
         self.sampler.set_epoch(epoch)
 
-        # The code below is for WebDataset-powered CutSet. We have to set the epoch like
-        # this so that the shards become shuffled. Maybe there is a cleaner way of doing this.
+        # Forward the epoch to custom cut sources that support it.
         if hasattr(self.sampler, "cuts") and isinstance(self.sampler.cuts, tuple):
             for cs in self.sampler.cuts:
                 if hasattr(cs.data, "set_epoch"):
