@@ -71,6 +71,37 @@ def test_reverb_normalization_is_per_channel(normalize_output):
         assert_allclose(after, before * factor, rtol=1e-5, atol=before.max() * 1e-7)
 
 
+def array_rir_recording():
+    # Mic 1 hears the source 10 samples later and at half the amplitude of mic 0.
+    rir = np.zeros((200, 2), dtype=np.float32)
+    rir[20, 0], rir[60, 0] = 0.5, 0.15
+    rir[30, 1], rir[70, 1] = 0.25, 0.075
+    stream = BytesIO()
+    sf.write(stream, rir, 16000, format="WAV", subtype="FLOAT")
+    return Recording.from_bytes(stream.getvalue(), recording_id="array_rir"), rir.T
+
+
+@pytest.mark.parametrize("normalize_output", [True, False])
+def test_reverb_with_array_rir_keeps_interchannel_delay_and_level(normalize_output):
+    samples = np.random.default_rng(0).normal(size=(1, 2000)).astype(np.float32)
+    rir_recording, rir = array_rir_recording()
+    transform = ReverbWithImpulseResponse(
+        rir=rir_recording, rir_channels=[0, 1], normalize_output=normalize_output
+    )
+    actual = transform(samples, sampling_rate=16000)
+
+    # One shared shift: the earliest direct path (mic 0, sample 20).
+    expected = np.stack(
+        [np.convolve(samples[0], h.astype(np.float64))[20:2020] for h in rir]
+    )
+    if normalize_output:
+        expected *= np.sqrt(np.mean(samples[0] ** 2) / np.mean(expected**2))
+    else:
+        expected *= transform.RIR_SCALING_FACTOR
+    assert actual.shape == (2, 2000)
+    assert_allclose(actual, expected, rtol=1e-4, atol=1e-6 * np.abs(expected).max())
+
+
 @pytest.mark.parametrize("nsource", [1, 3])
 def test_fast_rir_sums_colliding_arrivals(monkeypatch, nsource):
     # Keep only the impulse comb and force every image to the direct distance.

@@ -150,29 +150,44 @@ class ReverbWithImpulseResponse(AudioTransform):
         # if RIR is mono, repeat it to match the number of channels in the input
         rir_ = rir_.repeat(D_out, axis=0) if D_rir == 1 else rir_
 
+        # A mono source recorded through a multi-channel RIR (a microphone array) must keep
+        # the inter-channel delays and level differences, so all channels share one shift
+        # (the earliest direct path) and one normalization gain.
+        is_array_rir = input_is_mono and D_rir > 1
+        array_shift_index = int(np.min(np.argmax(rir_, axis=1))) if is_array_rir else 0
+
         # Initialize output matrix with the specified input channel.
         augmented = np.zeros((D_out, N_out), dtype=samples.dtype)
+        powers_before_reverb = np.zeros(D_out, dtype=np.float64)
 
         for d in range(D_out):
             d_in = 0 if input_is_mono else d
             augmented[d, :N_in] = samples[d_in]
             # Promote before squaring to avoid float32 power under/overflow.
-            power_before_reverb = np.mean(np.square(samples[d_in], dtype=np.float64))
+            powers_before_reverb[d] = np.mean(
+                np.square(samples[d_in], dtype=np.float64)
+            )
             rir_d = rir_[d, :] * self.RIR_SCALING_FACTOR
 
             # Convolve the signal with impulse response.
             aug_d = convolve1d(
                 torch.from_numpy(samples[d_in]), torch.from_numpy(rir_d)
             ).numpy()
-            shift_index = np.argmax(rir_d)
+            shift_index = array_shift_index if is_array_rir else np.argmax(rir_d)
             augmented[d, :] = aug_d[shift_index : shift_index + N_out]
 
-            if self.normalize_output:
-                power_after_reverb = np.mean(
-                    np.square(augmented[d, :], dtype=np.float64)
-                )
-                if power_after_reverb > 0:
-                    augmented[d, :] *= np.sqrt(power_before_reverb / power_after_reverb)
+        if self.normalize_output:
+            powers_after_reverb = np.mean(
+                np.square(augmented, dtype=np.float64), axis=1
+            )
+            if is_array_rir:
+                powers_before_reverb[:] = powers_before_reverb.mean()
+                powers_after_reverb[:] = powers_after_reverb.mean()
+            for d in range(D_out):
+                if powers_after_reverb[d] > 0:
+                    augmented[d, :] *= np.sqrt(
+                        powers_before_reverb[d] / powers_after_reverb[d]
+                    )
 
         return augmented
 
