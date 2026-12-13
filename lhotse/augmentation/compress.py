@@ -30,7 +30,8 @@ class Compress(AudioTransform):
     Modifies audio by running it through a lossy codec.
 
     :param codec: Used lossy audio codec. One of ``"opus"``, ``"mp3"``, ``"vorbis"``, or ``"gsm"``.
-    :param compression_level: The level of compression to apply. 0.0 is for the lowest amount of compression, 1.0 is for highest. Ignored for ``"gsm"``.
+    :param compression_level: Compression level from 0.0 (lowest) to 1.0 (highest).
+        If omitted, the codec uses its default. Ignored for ``"gsm"``.
     :return: The modified audio samples.
     """
 
@@ -41,7 +42,7 @@ class Compress(AudioTransform):
     def __post_init__(self):
         if self.codec not in self.supported_codecs:
             raise ValueError(f"Unsupported augmentation codec {self.codec}")
-        if not 0 <= self.compression_level <= 1:
+        if self.compression_level is not None and not 0 <= self.compression_level <= 1:
             raise ValueError("Compression level must be between 0 and 1")
 
     def __call__(
