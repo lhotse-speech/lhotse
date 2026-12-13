@@ -62,6 +62,20 @@ def mono_square_wave_recording(request) -> Recording:
     )
 
 
+@pytest.mark.parametrize("codec", ["mp3", "opus", "vorbis", "gsm"])
+def test_compress_uses_default_compression_level(codec):
+    samples = mono_square_wave(8000)[None, :].astype(np.float32)
+    transform = Compress(codec=codec)
+    restored = Compress.from_dict(transform.to_dict())
+    assert restored.compression_level is None
+
+    compressed = restored(samples, sampling_rate=8000)
+    assert compressed.shape == samples.shape
+    assert compressed.dtype == samples.dtype
+    assert np.isfinite(compressed).all()
+    assert not np.array_equal(samples, compressed)
+
+
 def test_compress_raises_on_invalid_codec(mono_square_wave_recording):
     # Test that compress raises ValueError on invalid codec
     with pytest.raises(ValueError):
