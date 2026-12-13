@@ -14,6 +14,7 @@ from lhotse.dataset.collation import (
     collate_custom_field,
     collate_features,
 )
+from lhotse.features.io import MemoryRawWriter
 from lhotse.testing.dummies import (
     dummy_cut,
     dummy_multi_channel_recording,
@@ -340,6 +341,33 @@ def test_collate_custom_temporal_array_ints(pad_direction):
                     np.testing.assert_equal(
                         codebook_indices[idx, -half:].numpy(), EXPECTED_PAD_VALUE
                     )
+
+
+@pytest.mark.parametrize("num_frames", [2, 3])
+def test_collate_custom_temporal_array_pad_both_odd_difference(num_frames):
+    # The 5-frame array needs 5 - num_frames padding frames: odd for 2, even for 3.
+    long_arr = np.arange(1, 6, dtype=np.float32)
+    short_arr = np.arange(1, num_frames + 1, dtype=np.float32) * 10
+    cuts = CutSet([dummy_cut(0), dummy_cut(1)])
+    writer = MemoryRawWriter()
+    cuts[0].ali = writer.store_array(
+        cuts[0].id, long_arr, frame_shift=0.01, temporal_dim=0
+    )
+    cuts[1].ali = writer.store_array(
+        cuts[1].id, short_arr, frame_shift=0.01, temporal_dim=0
+    )
+
+    collated, lens = collate_custom_field(
+        cuts, "ali", pad_value=-1, pad_direction="both"
+    )
+
+    left = (5 - num_frames) // 2
+    right = 5 - num_frames - left
+    expected = torch.tensor(
+        [long_arr.tolist(), [-1.0] * left + short_arr.tolist() + [-1.0] * right]
+    )
+    torch.testing.assert_close(collated, expected)
+    assert lens.tolist() == [5, num_frames]
 
 
 def test_collate_custom_attribute_missing():
