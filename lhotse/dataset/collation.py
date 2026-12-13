@@ -420,7 +420,7 @@ def collate_custom_field(
                 temporal_slice = slice(maxlen - alen, maxlen)
             elif pad_direction == "both":
                 half = (maxlen - alen) // 2
-                temporal_slice = slice(half, maxlen - half)
+                temporal_slice = slice(half, half + alen)
             else:
                 raise ValueError(
                     f"Unexpected pad_direction argument: '{pad_direction}'"
