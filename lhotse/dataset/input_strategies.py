@@ -204,7 +204,7 @@ class PrecomputedFeatures(BatchIO):
             )
             for cut in cuts
         ]
-        return collate_vectors(masks, pad_direction=pad_direction)
+        return collate_vectors(masks, padding_value=0, pad_direction=pad_direction)
 
 
 class AudioSamples(BatchIO):
@@ -346,7 +346,8 @@ class AudioSamples(BatchIO):
                     use_alignment_if_exists=use_alignment_if_exists
                 )
                 for cut in cuts
-            ]
+            ],
+            padding_value=0,
         )
 
 
@@ -526,7 +527,8 @@ class OnTheFlyFeatures(BatchIO):
                     use_alignment_if_exists=use_alignment_if_exists,
                 )
                 for cut in cuts
-            ]
+            ],
+            padding_value=0,
         )
 
 

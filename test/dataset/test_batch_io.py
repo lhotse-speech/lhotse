@@ -9,7 +9,12 @@ import torch.testing
 
 from lhotse import CutSet, Fbank, MonoCut
 from lhotse.dataset import AudioSamples, OnTheFlyFeatures, PrecomputedFeatures
-from lhotse.testing.dummies import dummy_cut, dummy_multi_cut
+from lhotse.testing.dummies import (
+    dummy_cut,
+    dummy_in_memory_features,
+    dummy_multi_cut,
+    dummy_supervision,
+)
 
 
 @pytest.fixture
@@ -187,3 +192,34 @@ def test_audio_samples_with_threads_in_forked_dataloader_worker(libri_cut_set):
     ((worker_audio, worker_audio_lens),) = list(dloader)
     torch.testing.assert_close(worker_audio, audio)
     torch.testing.assert_close(worker_audio_lens, audio_lens)
+
+
+def _fully_supervised_cut(unique_id: int, duration: float) -> MonoCut:
+    cut = dummy_cut(unique_id, duration=duration)
+    cut.features = dummy_in_memory_features(unique_id, duration=duration)
+    cut.supervisions = [dummy_supervision(unique_id, duration=duration)]
+    return cut
+
+
+@pytest.mark.parametrize("pad_direction", ["right", "left"])
+def test_precomputed_features_supervision_masks_pad_with_zeros(pad_direction):
+    cuts = CutSet([_fully_supervised_cut(0, 0.1), _fully_supervised_cut(1, 0.05)])
+    masks = PrecomputedFeatures().supervision_masks(cuts, pad_direction=pad_direction)
+    short = [1.0] * 5 + [0.0] * 5
+    if pad_direction == "left":
+        short = short[::-1]
+    torch.testing.assert_close(masks, torch.tensor([[1.0] * 10, short]))
+
+
+@pytest.mark.parametrize(
+    ["batchio", "expected_len"],
+    [(AudioSamples(), 1600), (OnTheFlyFeatures(Fbank()), 10)],
+)
+def test_supervision_masks_pad_with_zeros(batchio, expected_len):
+    cuts = CutSet([_fully_supervised_cut(0, 0.1), _fully_supervised_cut(1, 0.05)])
+    masks = batchio.supervision_masks(cuts)
+    half = expected_len // 2
+    expected = torch.tensor(
+        [[1.0] * expected_len, [1.0] * half + [0.0] * (expected_len - half)]
+    )
+    torch.testing.assert_close(masks, expected)
