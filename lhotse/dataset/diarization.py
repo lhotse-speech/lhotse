@@ -1,5 +1,6 @@
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 
+import numpy as np
 import torch
 from torch.nn import CrossEntropyLoss
 from torch.utils.data import Dataset
@@ -7,7 +8,7 @@ from torch.utils.data import Dataset
 from lhotse import validate
 from lhotse.audio import RecordingSet
 from lhotse.cut import CutSet
-from lhotse.dataset.collation import collate_features, collate_matrices
+from lhotse.dataset.collation import collate_features
 from lhotse.supervision import SupervisionSet
 
 
@@ -97,16 +98,34 @@ class DiarizationDataset(Dataset):
         return {
             "features": features,
             "features_lens": features_lens,
-            "speaker_activity": collate_matrices(
-                (
+            "speaker_activity": _collate_speaker_activity(
+                [
                     cut.speakers_feature_mask(
                         min_speaker_dim=self.min_speaker_dim,
                         speaker_to_idx_map=self.speakers,
                     )
                     for cut in cuts
-                ),
-                # In case padding is needed, we will add a special symbol
-                # that tells the cross entropy loss to ignore the frame during scoring.
-                padding_value=CrossEntropyLoss().ignore_index,
+                ]
             ),
         }
+
+
+def _collate_speaker_activity(masks: List[np.ndarray]) -> torch.Tensor:
+    """
+    Collate ``(num_speakers, num_frames)`` speaker activity matrices into a
+    ``(batch, max_num_speakers, max_num_frames)`` tensor. Both the speaker and the
+    time dimension can differ between cuts; the padded entries are set to
+    ``CrossEntropyLoss().ignore_index`` so that the loss ignores them.
+    The time dimension is right-padded, matching :func:`collate_features`.
+    """
+    max_speakers = max(m.shape[0] for m in masks)
+    max_frames = max(m.shape[1] for m in masks)
+    result = torch.full(
+        (len(masks), max_speakers, max_frames),
+        fill_value=CrossEntropyLoss().ignore_index,
+        dtype=torch.from_numpy(masks[0]).dtype,
+    )
+    for idx, mask in enumerate(masks):
+        num_speakers, num_frames = mask.shape
+        result[idx, :num_speakers, :num_frames] = torch.from_numpy(mask)
+    return result

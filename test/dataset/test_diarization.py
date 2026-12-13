@@ -1,4 +1,5 @@
 import pytest
+import torch
 
 from lhotse import SupervisionSegment
 from lhotse.cut import CutSet
@@ -79,3 +80,28 @@ def test_diarization_dataset(cut_set):
     # Supervision s4
     assert (sa[3, :750] == 0).all()
     assert (sa[3, 750:] == 1).all()
+
+
+def test_diarization_dataset_pads_speakers_and_frames(cut_set):
+    long_cut = cut_set[0]
+    # 5s cut with 2 speakers: s3 and s4 start at or after 5s and are dropped.
+    short_cut = long_cut.truncate(duration=5.0).with_id("short")
+    cuts = CutSet([long_cut, short_cut])
+    dataset = DiarizationDataset(cuts)
+    example = dataset[cuts]
+    assert example["features"].shape == (2, 1000, 40)
+    assert example["features_lens"].tolist() == [1000, 500]
+
+    sa = example["speaker_activity"]
+    assert sa.shape == (2, 4, 1000)
+    assert sa.dtype == torch.float64
+    torch.testing.assert_close(
+        sa[0], torch.from_numpy(long_cut.speakers_feature_mask())
+    )
+    short = sa[1]
+    torch.testing.assert_close(
+        short[:2, :500], torch.from_numpy(short_cut.speakers_feature_mask())
+    )
+    # Padded frames and the missing speaker rows are ignored by the loss.
+    assert (short[:, 500:] == -100).all()
+    assert (short[2:] == -100).all()
