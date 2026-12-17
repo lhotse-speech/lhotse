@@ -716,7 +716,7 @@ class SupervisionSet(Serializable, AlgorithmMixin):
         """
         with open(ctm_file, "w") as f:
             for s in self:
-                if type in s.alignment:
+                if s.alignment and type in s.alignment:
                     for ali in s.alignment[type]:
                         c = s.channel[0] if isinstance(s.channel, list) else s.channel
                         if ali.score is None:

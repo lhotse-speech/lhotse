@@ -421,3 +421,15 @@ def test_supervision_trim_preserves_ctm_scores(
         0.7,
         0.98,
     ]
+
+
+def test_supervision_set_write_alignment_to_ctm_skips_unaligned(
+    external_supervision_set, tmp_path
+):
+    unaligned = SupervisionSegment(
+        id="unaligned", recording_id="recording-1", start=5, duration=1, channel=0
+    )
+    sups = SupervisionSet.from_segments(list(external_supervision_set) + [unaligned])
+    tmp_ctm_file = tmp_path / "alignment.ctm"
+    sups.write_alignment_to_ctm(tmp_ctm_file)
+    assert tmp_ctm_file.read_text() == Path("test/fixtures/supervision.ctm").read_text()
