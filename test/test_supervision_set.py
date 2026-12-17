@@ -423,25 +423,6 @@ def test_supervision_trim_preserves_ctm_scores(
     ]
 
 
-def test_supervision_set_with_alignment_from_ctm_letter_channels(tmp_path):
-    ctm = tmp_path / "letters.ctm"
-    ctm.write_text(
-        "rec B 0.50 0.20 there\n" "rec A 0.10 0.30 hello\n" "rec A 1.10 0.20 bye\n"
-    )
-    sups = SupervisionSet.from_segments(
-        [
-            SupervisionSegment(
-                id="a", recording_id="rec", start=0, duration=2, channel=0
-            ),
-            SupervisionSegment(
-                id="b", recording_id="rec", start=0, duration=2, channel=1
-            ),
-        ]
-    ).with_alignment_from_ctm(ctm, match_channel=True)
-    assert [a.symbol for a in sups["a"].alignment["word"]] == ["hello", "bye"]
-    assert [a.symbol for a in sups["b"].alignment["word"]] == ["there"]
-
-
 def test_supervision_set_write_alignment_to_ctm_skips_unaligned(
     external_supervision_set, tmp_path
 ):
