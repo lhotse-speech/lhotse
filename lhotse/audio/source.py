@@ -18,6 +18,7 @@ from lhotse.audio.backend import (
     torchcodec_load_video,
 )
 from lhotse.audio.utils import (
+    AudioLoadingError,
     DurationMismatchError,
     VideoInfo,
     VideoLoadingError,
@@ -41,10 +42,10 @@ _S3_LOCAL_MIRROR_ROOTS_ENV = "LHOTSE_S3_LOCAL_MIRROR_ROOTS"
 _TAR_ARCHIVE_SUFFIXES = (".tar.gz", ".tar.bz2", ".tar.xz", ".tar")
 
 
-def resolve_s3_to_local_mirror(source: str) -> str:
+def resolve_s3_to_local_mirror(source: str, *, roots: Optional[str] = None) -> str:
     """Resolve an S3 URI through an optional path-preserving local mirror.
 
-    Mirror roots are read from ``LHOTSE_S3_LOCAL_MIRROR_ROOTS`` and searched
+    Unless supplied explicitly, mirror roots are read from ``LHOTSE_S3_LOCAL_MIRROR_ROOTS`` and searched
     in order. Each root must use the layout ``<root>/<bucket>/<key>``. For an
     archive-member URI such as ``s3://bucket/a.tar/member.wav``, only the
     archive itself must exist.
@@ -52,7 +53,8 @@ def resolve_s3_to_local_mirror(source: str) -> str:
     The input is returned unchanged when mirroring is not configured, the input
     is not an S3 URI, or no mirror contains the referenced file.
     """
-    roots = os.environ.get(_S3_LOCAL_MIRROR_ROOTS_ENV)
+    if roots is None:
+        roots = os.environ.get(_S3_LOCAL_MIRROR_ROOTS_ENV)
     if not roots or not source.startswith("s3://"):
         return source
 
@@ -91,6 +93,7 @@ class AudioSource:
     """
     The type of audio source. Supported types are:
     - 'file' (supports most standard audio encodings, possibly multi-channel)
+    - 'seekable' (a local path or range-readable URL with native audio metadata)
     - 'command' [unix pipe] (supports most standard audio encodings, possibly multi-channel)
     - 'url' (any URL type that is supported by "smart_open" library, e.g. http/https/s3/gcp/azure/etc.)
     - 'memory' (any format, read from a binary string attached to 'source' member of AudioSource)
@@ -115,6 +118,9 @@ class AudioSource:
     Optional information about the video contained in this source, if any.
     """
 
+    downmix_channels: Optional[int] = None
+    """For seekable sources, average this many native channels into one on read."""
+
     @property
     def has_video(self) -> bool:
         return self.video is not None
@@ -128,6 +134,7 @@ class AudioSource:
         offset: Seconds = 0.0,
         duration: Optional[Seconds] = None,
         force_opus_sampling_rate: Optional[int] = None,
+        expected_sampling_rate: Optional[int] = None,
     ) -> np.ndarray:
         """
         Load the AudioSource (from files, commands, or URLs) with soundfile,
@@ -138,17 +145,38 @@ class AudioSource:
         Note: The elements in the returned array are in the range [-1.0, 1.0]
         and are of dtype `np.float32`.
 
+        :param expected_sampling_rate: Verify the native sample rate of a seekable source.
         :param force_opus_sampling_rate: This parameter is only used when we detect an OPUS file.
             It will tell ffmpeg to resample OPUS to this sampling rate.
         """
-        source = self._prepare_for_reading(offset=offset, duration=duration)
+        if self.type == "seekable":
+            from lhotse.audio.seekable import load_seekable_audio
 
-        samples, sampling_rate = read_audio(
-            source,
-            offset=offset,
-            duration=duration,
-            force_opus_sampling_rate=force_opus_sampling_rate,
-        )
+            samples, sampling_rate = load_seekable_audio(self.source, offset, duration)
+            if (
+                expected_sampling_rate is not None
+                and sampling_rate != expected_sampling_rate
+            ):
+                raise AudioLoadingError("Source sampling rate changed")
+            if self.downmix_channels is not None:
+                if samples.shape[0] != self.downmix_channels or len(self.channels) != 1:
+                    raise AudioLoadingError("Invalid channel count for downmix")
+                samples = samples.mean(axis=0, keepdims=True)
+            if samples.shape[0] != len(self.channels):
+                raise AudioLoadingError("Source channel count changed")
+            if duration is not None and samples.shape[-1] != compute_num_samples(
+                duration, sampling_rate
+            ):
+                raise DurationMismatchError(f"Short seekable audio read at {offset}s")
+        else:
+            source = self._prepare_for_reading(offset=offset, duration=duration)
+
+            samples, sampling_rate = read_audio(
+                source,
+                offset=offset,
+                duration=duration,
+                force_opus_sampling_rate=force_opus_sampling_rate,
+            )
 
         # explicit sanity check for duration as soundfile does not complain here
         if duration is not None:
@@ -410,7 +438,7 @@ class AudioSource:
         If using 'file' or 'url' types, the format is inferred from the file extension, as in soundfile.
         If using 'memory' or 'shar_ptr' types, the format is inferred from the binary data.
         """
-        if self.type in ("file", "url"):
+        if self.type in ("file", "url", "seekable"):
             # Resolve audio format based on the filename
             format = os.path.splitext(self.source)[-1][1:]
             return format.lower()

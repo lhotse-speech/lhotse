@@ -411,7 +411,11 @@ class Recording:
         # if duration is very close to full recording,
         # just read everything, and we'll discard some samples at the end.
         orig_duration = duration
-        if duration is not None and isclose(duration, self.duration, abs_tol=1e-3):
+        if (
+            duration is not None
+            and isclose(duration, self.duration, abs_tol=1e-3)
+            and not any(src.type == "seekable" for src in self.sources)
+        ):
             duration = None
 
         if channels is None:
@@ -441,6 +445,28 @@ class Recording:
                 sampling_rate=self.sampling_rate,
             )
 
+        # Align the resampler phase to the parent clock, with filter context
+        # on both sides. Do not change the semantics of legacy or augmented cuts.
+        native_rate = next(
+            (t.source_sampling_rate for t in transforms if isinstance(t, Resample)),
+            self.sampling_rate,
+        )
+        trim = None
+        if (
+            len(transforms) == 1
+            and isinstance(transforms[0], Resample)
+            and all(source.type == "seekable" for source in self.sources)
+        ):
+            from lhotse.audio.seekable import resampling_window
+
+            offset_aug, duration_aug, trim = resampling_window(
+                offset,
+                duration,
+                self.num_samples,
+                self.sampling_rate,
+                native_rate,
+            )
+
         samples_per_source = []
         for source in self.sources:
             # Case: source not requested
@@ -450,6 +476,7 @@ class Recording:
                 offset=offset_aug,
                 duration=duration_aug,
                 force_opus_sampling_rate=self.sampling_rate,
+                expected_sampling_rate=native_rate,
             )
 
             # Case: two-channel audio file but only one channel requested
@@ -467,6 +494,11 @@ class Recording:
         # We'll apply the transforms now (if any).
         for tfn in transforms:
             audio = tfn(audio, self.sampling_rate)
+
+        if trim is not None:
+            audio = audio[:, trim]
+            if audio.shape[-1] != trim.stop - trim.start:
+                raise DurationMismatchError("Incomplete resampled audio interval")
 
         if self.has_video:
             # It's possible the audio and video durations are quite mismatched.

@@ -454,15 +454,7 @@ def _uses_aistore_backend(path: str) -> bool:
         return False
     backend = get_current_io_backend()
     if isinstance(backend, CompositeIOBackend):
-        for candidate in backend.backends:
-            if candidate.handles_special_case(path):
-                backend = candidate
-                break
-        else:
-            for candidate in backend.backends:
-                if candidate.is_applicable(path):
-                    backend = candidate
-                    break
+        backend = backend.backend_for(path)
     return isinstance(backend, AIStoreIOBackend)
 
 
