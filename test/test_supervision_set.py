@@ -88,6 +88,21 @@ def test_alignment_serialize_deserialize():
     assert item == item_rec
 
 
+def test_supervision_deserializes_legacy_alignment_by_field_name():
+    data = dummy_supervision(0, alignment=None).to_dict()
+    data["alignment"] = {
+        "word": [
+            {"duration": 0.2, "start": 0.1, "symbol": "one"},
+            {"duration": 0.3, "score": 0.9, "start": 0.4, "symbol": "two"},
+        ]
+    }
+    segment = SupervisionSegment.from_dict(data)
+    assert segment.alignment["word"] == [
+        AlignmentItem("one", 0.1, 0.2),
+        AlignmentItem("two", 0.4, 0.3, 0.9),
+    ]
+
+
 def test_supervision_with_alignment_serialize_deserialize():
     ali = dummy_alignment()
     sup = dummy_supervision(0, alignment=ali)

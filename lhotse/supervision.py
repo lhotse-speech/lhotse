@@ -57,7 +57,7 @@ class AlignmentItem(NamedTuple):
     def deserialize(data: Union[List, Dict]) -> "AlignmentItem":
         if isinstance(data, dict):
             # Support loading alignments stored in the format we had before Lhotse v1.8
-            return AlignmentItem(*list(data.values()))
+            return AlignmentItem(**data)
         return AlignmentItem(*data)
 
     def serialize(self) -> list:
