@@ -292,13 +292,20 @@ class AudioSamples(BatchIO):
         if self.use_batch_loader and self.ais_batch_loader is not None:
             # Load all data from AIStore in a single batch request
             cuts = self.ais_batch_loader(cuts)
-        return collate_audio(
-            cuts,
-            executor=_get_executor(self.num_workers, executor_type=self._executor_type),
-            fault_tolerant=self.fault_tolerant,
-            recording_field=recording_field,
-            mono_downmix=self.mono_downmix,
-        )
+        from contextlib import nullcontext
+
+        from lhotse.audio.seekable import audio_read_batch
+
+        with audio_read_batch() if self.num_workers == 0 else nullcontext():
+            return collate_audio(
+                cuts,
+                executor=_get_executor(
+                    self.num_workers, executor_type=self._executor_type
+                ),
+                fault_tolerant=self.fault_tolerant,
+                recording_field=recording_field,
+                mono_downmix=self.mono_downmix,
+            )
 
     def supervision_intervals(self, cuts: CutSet) -> Dict[str, torch.Tensor]:
         """

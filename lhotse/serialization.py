@@ -1088,13 +1088,17 @@ class CompositeIOBackend(IOBackend):
         self.backends = backends
 
     def open(self, identifier: Pathlike, mode: str):
+        return self.backend_for(identifier).open(identifier, mode)
+
+    def backend_for(self, identifier: Pathlike) -> IOBackend:
+        """Resolve a path without opening or reading the object."""
         for b in self.backends:
             if b.handles_special_case(identifier):
-                return b.open(identifier, mode)
+                return b
 
         for b in self.backends:
             if b.is_applicable(identifier):
-                return b.open(identifier, mode)
+                return b
 
         raise RuntimeError(
             f"Couldn't find a suitable IOBackend for input '{identifier}'"
@@ -1134,8 +1138,10 @@ def io_backend(backend: Union["IOBackend", str]) -> Generator["IOBackend", None,
     """
     previous = get_current_io_backend()
     b = set_current_io_backend(backend)
-    yield b
-    set_current_io_backend(previous)
+    try:
+        yield b
+    finally:
+        set_current_io_backend(previous)
 
 
 def get_current_io_backend() -> "IOBackend":

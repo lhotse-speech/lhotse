@@ -617,3 +617,38 @@ A new node should have tests for:
 
 The checkpoint matrix in ``test/test_iterator_node_e2e_checkpoint.py`` is the
 main coverage gate for production ``IteratorNode`` subclasses.
+
+Seeking inside audio objects
+----------------------------
+
+An indexed manifest locates a cut. To fetch a short interval from a long,
+independently addressable recording, use a ``seekable`` audio source. Supply
+the native rate, sample count per channel and channel IDs from your inventory.
+
+.. code-block:: python
+
+    from lhotse import AudioSource, Recording
+
+    source = AudioSource("seekable", [0, 1], "s3://bucket/recording.flac")
+    recording = Recording("session", [source], 48000, 2880000, 60.0)
+    crop = recording.to_cut().truncate(offset=29.5, duration=1)
+    stereo = crop.load_audio()
+    resampled = crop.resample(16000).load_audio()
+
+Local files and S3 mirrors use the native decoder's file access. Remote
+sources use the active I/O backend. For direct S3 install ``smart_open[s3]``
+with support for ``range_chunk_size`` and select ``SmartOpenIOBackend``.
+AIStore uses ``AISRangeReader``. Require immutable objects with range support.
+The usual single-process ``AudioSamples`` collation context reuses up to 128
+encoded 128 KiB pages across cuts in a batch. Small or poorly indexed
+objects may still require all pages.
+
+PCM WAV and FLAC use SoundFile. For Ogg Opus and M4A AAC install ``av``.
+The timestamped decoder expects a single planar float audio stream and
+seeks with one second of warm-up. Lossy codecs may return different samples
+after seeking. Check the target corpus against sequential decoding.
+A single lazy resample transform adds context on the native recording
+clock and trims to the requested output samples. For an explicit mono
+view of a stereo source use ``channels=[0], downmix_channels=2``.
+Averaging occurs on decode, before track composition. Existing ``file``
+and ``url`` sources keep their original behavior.
