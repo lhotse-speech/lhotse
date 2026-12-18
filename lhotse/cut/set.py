@@ -706,6 +706,7 @@ class CutSet(Serializable, AlgorithmMixin):
         verbose: bool = False,
         compress_jsonl: bool = True,
         create_index: bool = True,
+        audio_bitrate: Optional[Dict[str, int]] = None,
     ) -> Dict[str, List[str]]:
         """
         Writes cuts and their corresponding data into multiple shards,
@@ -723,7 +724,7 @@ class CutSet(Serializable, AlgorithmMixin):
         with new fields.
 
         The user has to specify which fields should be saved, and what compression to use for each of them.
-        Currently we support ``wav``, ``flac``, and ``mp3`` compression for ``recording`` and custom audio fields,
+        Currently we support ``wav``, ``flac``, ``opus``, and ``mp3`` compression for ``recording`` and custom audio fields,
         and ``lilcom`` or ``numpy`` for ``features`` and custom array fields.
 
         Example::
@@ -732,6 +733,13 @@ class CutSet(Serializable, AlgorithmMixin):
             >>> output_paths = cuts.to_shar(
             ...     "some_dir", shard_size=100, fields={"recording": "mp3", "features": "lilcom"}
             ... )
+
+        ``audio_bitrate`` maps audio fields to requested bitrates in bits per
+        second, e.g. ``{"recording": 24000}``. It applies to ``opus`` and ``mp3``
+        fields and works with parallel export. Omitted fields keep encoder
+        defaults. Explicit bitrates require TorchcodecBackend or
+        TorchaudioFFMPEGBackend. Encoders may use variable bitrate or round to
+        a supported value; this does not set a fixed output file size.
 
         By default it creates a directory ``some_dir`` with files such as
         ``some_dir/cuts.000000.jsonl.gz``, ``some_dir/recording.000000.tar``,
@@ -784,6 +792,7 @@ class CutSet(Serializable, AlgorithmMixin):
                 verbose=verbose,
                 compress_jsonl=compress_jsonl,
                 create_index=create_index,
+                audio_bitrate=audio_bitrate,
             )
 
         progbar = partial(tqdm, desc="Shard progress") if verbose else lambda x: x
@@ -814,6 +823,7 @@ class CutSet(Serializable, AlgorithmMixin):
                         preload=True,
                         compress_jsonl=compress_jsonl,
                         create_index=create_index,
+                        audio_bitrate=audio_bitrate,
                     )
                 )
             for f in progbar(as_completed(futures)):
@@ -3979,6 +3989,7 @@ def _export_to_shar_single(
     preload: bool = False,
     compress_jsonl: bool = True,
     create_index: bool = True,
+    audio_bitrate: Optional[Dict[str, int]] = None,
 ) -> Dict[str, List[str]]:
     from lhotse.shar import SharWriter
 
@@ -3999,6 +4010,7 @@ def _export_to_shar_single(
         shard_suffix=shard_suffix,
         compress_jsonl=compress_jsonl,
         create_index=create_index,
+        audio_bitrate=audio_bitrate,
     ) as writer:
         for cut in cuts:
             try:

@@ -9,6 +9,7 @@ import torch
 from lhotse import Recording
 from lhotse.audio.backend import (
     LibsndfileBackend,
+    _validate_audio_bitrate,
     get_current_audio_backend,
     save_audio,
 )
@@ -25,6 +26,10 @@ class AudioTarWriter:
 
     It is different from :class:`~lhotse.shar.writers.array.ArrayTarWriter` in that it supports
     audio-specific compression mechanisms, such as ``flac``, ``opus``, ``mp3``, or ``wav``.
+
+    ``bitrate`` requests an Opus or MP3 bitrate in bits per second. It requires
+    TorchcodecBackend or TorchaudioFFMPEGBackend. ``None`` uses encoder defaults.
+    The encoder may use variable bitrate or round to a supported value.
 
     Example::
 
@@ -51,8 +56,11 @@ class AudioTarWriter:
         format: Literal["wav", "flac", "mp3", "opus"] = "flac",
         shard_offset: int = 0,
         on_shard_complete: Optional[Callable[[str], None]] = None,
+        bitrate: Optional[int] = None,
     ):
+        _validate_audio_bitrate(bitrate, format)
         self.format = format
+        self.bitrate = bitrate
         self.tar_writer = TarWriter(
             pattern,
             shard_size,
@@ -103,7 +111,11 @@ class AudioTarWriter:
         # Write binary data
         stream = BytesIO()
         save_audio(
-            dest=stream, src=value, sampling_rate=sampling_rate, format=save_format
+            dest=stream,
+            src=value,
+            sampling_rate=sampling_rate,
+            format=save_format,
+            **({} if self.bitrate is None else {"bitrate": self.bitrate}),
         )
         self.tar_writer.write(f"{key}.{self.format}", stream)
 

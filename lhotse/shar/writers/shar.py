@@ -5,6 +5,7 @@ from typing import Dict, List, Literal, Optional, Tuple, Type, Union
 from lhotse import fastcopy
 from lhotse.array import Array, TemporalArray
 from lhotse.audio import Recording
+from lhotse.audio.backend import _validate_audio_bitrate
 from lhotse.cut import Cut
 from lhotse.shar.utils import to_shar_placeholder
 from lhotse.shar.writers.array import ArrayTarWriter
@@ -36,6 +37,12 @@ class SharWriter:
     The user has to specify which fields should be saved, and what compression to use for each of them.
     Currently we support ``wav``, ``flac``, ``opus``, and ``mp3`` compression for ``recording`` and custom audio fields,
     and ``lilcom`` or ``numpy`` for ``features`` and custom array fields.
+
+    ``audio_bitrate`` maps audio field names to requested bitrates in bits per
+    second, e.g. ``{"recording": 24000}``. Each named field must be exported as
+    ``opus`` or ``mp3``. Omitted fields use encoder defaults. Explicit bitrates
+    require TorchcodecBackend or TorchaudioFFMPEGBackend; unsupported backends
+    raise an error instead of using their defaults.
 
     Example::
 
@@ -81,7 +88,17 @@ class SharWriter:
         shard_offset: int = 0,
         compress_jsonl: bool = True,
         create_index: bool = True,
+        audio_bitrate: Optional[Dict[str, int]] = None,
     ) -> None:
+        audio_bitrate = ifnone(audio_bitrate, {})
+        for field, bitrate in audio_bitrate.items():
+            if field not in fields or fields[field] not in ("opus", "mp3"):
+                raise ValueError(
+                    f"audio_bitrate field '{field}' must be exported as opus or mp3."
+                )
+            if bitrate is None:
+                raise ValueError("audio_bitrate values must be positive integers.")
+            _validate_audio_bitrate(bitrate, fields[field])
         self.output_dir = str(output_dir)
         self.shard_size = shard_size
         self.fields = fields
@@ -125,6 +142,7 @@ class SharWriter:
                 shard_size=self.shard_size,
                 shard_offset=self.initial_shard_offset,
                 on_shard_complete=callback,
+                **({"bitrate": audio_bitrate[field]} if field in audio_bitrate else {}),
             )
 
     @property
