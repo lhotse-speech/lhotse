@@ -18,6 +18,7 @@ from lhotse.audio.backend import (
     audio_backend,
     save_audio,
 )
+from lhotse.audio.utils import AudioSavingError
 
 
 @pytest.mark.parametrize("bitrate", [0, -1, True, 24.0, "24000"])
@@ -101,6 +102,12 @@ def test_composite_bitrate_does_not_fall_back_to_default_encoding():
     )
 
 
+def test_composite_rejects_bitrate_when_no_backend_can_apply_it():
+    with audio_backend(CompositeAudioBackend([LibsndfileBackend()])):
+        with pytest.raises(AudioSavingError, match="bitrate"):
+            save_audio(BytesIO(), np.zeros((1, 16000)), 16000, "opus", bitrate=24000)
+
+
 def test_default_encoding_preserves_custom_backend_signature(monkeypatch):
     monkeypatch.setattr(
         AudioBackend, "KNOWN_BACKENDS", dict(AudioBackend.KNOWN_BACKENDS)
@@ -130,6 +137,7 @@ def test_torchcodec_bitrate_rejects_mismatched_extension():
 
 
 def test_torchaudio_bitrate_rejects_removed_ffmpeg_backend(monkeypatch):
+    monkeypatch.setitem(sys.modules, "torchaudio", ModuleType("torchaudio"))
     monkeypatch.setattr(
         "lhotse.audio.backend.check_torchaudio_version_gt", lambda version: True
     )
