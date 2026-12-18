@@ -252,6 +252,7 @@ class AudioBackend:
         sampling_rate: int,
         format: Optional[str] = None,
         encoding: Optional[str] = None,
+        bitrate: Optional[int] = None,
     ) -> None:
         raise NotImplementedError()
 
@@ -399,7 +400,13 @@ class TorchaudioDefaultBackend(AudioBackend):
         sampling_rate: int,
         format: Optional[str] = None,
         encoding: Optional[str] = None,
+        bitrate: Optional[int] = None,
     ) -> None:
+        if bitrate is not None:
+            raise ValueError(
+                "TorchaudioDefaultBackend does not support bitrate. "
+                "Use TorchcodecBackend or TorchaudioFFMPEGBackend."
+            )
         import torchaudio
 
         assert (
@@ -487,9 +494,19 @@ class TorchaudioFFMPEGBackend(AudioBackend):
         sampling_rate: int,
         format: Optional[str] = None,
         encoding: Optional[str] = None,
+        bitrate: Optional[int] = None,
     ) -> None:
+        _validate_audio_bitrate(bitrate, format, dest)
         import torchaudio
 
+        kwargs = {}
+        if bitrate is not None:
+            if check_torchaudio_version_gt("2.9.0"):
+                raise ValueError(
+                    "Torchaudio 2.9+ does not support FFmpeg bitrate configuration. "
+                    "Use TorchcodecBackend."
+                )
+            kwargs["compression"] = torchaudio.io.CodecConfig(bit_rate=bitrate)
         if not torch.is_tensor(src):
             src = torch.as_tensor(src)
         if isinstance(dest, Path):
@@ -501,6 +518,7 @@ class TorchaudioFFMPEGBackend(AudioBackend):
             format=format,
             encoding=encoding,
             backend="ffmpeg",
+            **kwargs,
         )
 
     def supports_info(self) -> bool:
@@ -563,7 +581,13 @@ class LibsndfileBackend(AudioBackend):
         sampling_rate: int,
         format: Optional[str] = None,
         encoding: Optional[str] = None,
+        bitrate: Optional[int] = None,
     ) -> None:
+        if bitrate is not None:
+            raise ValueError(
+                "LibsndfileBackend does not support bitrate. "
+                "Use TorchcodecBackend or TorchaudioFFMPEGBackend."
+            )
         import soundfile as sf
 
         if torch.is_tensor(src):
@@ -638,7 +662,19 @@ class TorchcodecBackend(AudioBackend):
         sampling_rate: int,
         format: Optional[str] = None,
         encoding: Optional[str] = None,
+        bitrate: Optional[int] = None,
     ) -> None:
+        _validate_audio_bitrate(bitrate, format, dest)
+        if (
+            bitrate is not None
+            and isinstance(dest, (str, Path))
+            and format is not None
+            and Path(dest).suffix.lower() != f".{format.lower()}"
+        ):
+            raise ValueError(
+                "TorchcodecBackend infers the output format from the file extension. "
+                "The extension must match format when bitrate is specified."
+            )
         from torchcodec.encoders import AudioEncoder
 
         if isinstance(src, np.ndarray):
@@ -647,12 +683,13 @@ class TorchcodecBackend(AudioBackend):
             src = src.unsqueeze(0)
 
         encoder = AudioEncoder(src, sample_rate=sampling_rate)
+        kwargs = {} if bitrate is None else {"bit_rate": bitrate}
         if isinstance(dest, (str, Path)):
-            encoder.to_file(dest)
+            encoder.to_file(dest, **kwargs)
         else:
             if format is None:
                 format = "flac"
-            encoder.to_file_like(dest, format=format)
+            encoder.to_file_like(dest, format=format, **kwargs)
 
     def supports_info(self) -> bool:
         return True
@@ -773,7 +810,10 @@ class CompositeAudioBackend(AudioBackend):
         sampling_rate: int,
         format: Optional[str] = None,
         encoding: Optional[str] = None,
+        bitrate: Optional[int] = None,
     ) -> None:
+        _validate_audio_bitrate(bitrate, format, dest)
+        kwargs = {} if bitrate is None else {"bitrate": bitrate}
         candidates = [b for b in self.backends if b.supports_save()]
 
         exceptions = []
@@ -787,6 +827,7 @@ class CompositeAudioBackend(AudioBackend):
                     sampling_rate=sampling_rate,
                     format=format,
                     encoding=encoding,
+                    **kwargs,
                 )
             except Exception as e:
                 msg = f"Exception #{len(exceptions)} ({type(b)}): "
@@ -1748,19 +1789,44 @@ def read_sph(
     return audio, sampling_rate
 
 
+def _validate_audio_bitrate(
+    bitrate: Optional[int],
+    format: Optional[str],
+    dest: Optional[Union[str, Path, BytesIO]] = None,
+) -> None:
+    if bitrate is None:
+        return
+    if isinstance(bitrate, bool) or not isinstance(bitrate, int) or bitrate <= 0:
+        raise ValueError("bitrate must be a positive integer in bits per second.")
+    if format is None and isinstance(dest, (str, Path)):
+        format = Path(dest).suffix.lstrip(".")
+    if format is None or format.lower() not in ("opus", "mp3"):
+        raise ValueError("bitrate is only supported for opus and mp3 formats.")
+
+
 def save_audio(
     dest: Union[str, Path, BytesIO],
     src: Union[torch.Tensor, np.ndarray],
     sampling_rate: int,
     format: Optional[str] = None,
     encoding: Optional[str] = None,
+    bitrate: Optional[int] = None,
 ) -> None:
+    """Save audio, optionally requesting an Opus or MP3 bitrate in bits per second.
+
+    ``bitrate=None`` keeps the backend's defaults. Explicit bitrates require
+    TorchcodecBackend or TorchaudioFFMPEGBackend. The encoder may use variable
+    bitrate or round the request to a supported value.
+    """
+    _validate_audio_bitrate(bitrate, format, dest)
+    kwargs = {} if bitrate is None else {"bitrate": bitrate}
     return get_current_audio_backend().save_audio(
         dest=dest,
         src=src,
         sampling_rate=sampling_rate,
         format=format,
         encoding=encoding,
+        **kwargs,
     )
 
 

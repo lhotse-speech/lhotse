@@ -9,6 +9,7 @@ import torch
 from lhotse import Recording
 from lhotse.audio.backend import (
     LibsndfileBackend,
+    _validate_audio_bitrate,
     get_current_audio_backend,
     save_audio,
 )
@@ -25,6 +26,10 @@ class AudioTarWriter:
 
     It is different from :class:`~lhotse.shar.writers.array.ArrayTarWriter` in that it supports
     audio-specific compression mechanisms, such as ``flac``, ``opus``, ``mp3``, or ``wav``.
+
+    ``bitrate`` requests an Opus or MP3 bitrate in bits per second. It requires
+    TorchcodecBackend or TorchaudioFFMPEGBackend. ``None`` uses encoder defaults.
+    The encoder may use variable bitrate or round to a supported value.
 
     Example::
 
@@ -51,8 +56,11 @@ class AudioTarWriter:
         format: Literal["wav", "flac", "mp3", "opus"] = "flac",
         shard_offset: int = 0,
         on_shard_complete: Optional[Callable[[str], None]] = None,
+        bitrate: Optional[int] = None,
     ):
+        _validate_audio_bitrate(bitrate, format)
         self.format = format
+        self.bitrate = bitrate
         self.tar_writer = TarWriter(
             pattern,
             shard_size,
@@ -93,7 +101,8 @@ class AudioTarWriter:
         sampling_rate: int,
         manifest: Recording,
         original_format: Optional[str] = None,
-    ) -> None:
+    ) -> Recording:
+        """Write audio and return its stored recording manifest."""
         save_format = self.resolve_format(original_format)
 
         value, manifest, sampling_rate = self._maybe_resample(
@@ -103,7 +112,11 @@ class AudioTarWriter:
         # Write binary data
         stream = BytesIO()
         save_audio(
-            dest=stream, src=value, sampling_rate=sampling_rate, format=save_format
+            dest=stream,
+            src=value,
+            sampling_rate=sampling_rate,
+            format=save_format,
+            **({} if self.bitrate is None else {"bitrate": self.bitrate}),
         )
         self.tar_writer.write(f"{key}.{self.format}", stream)
 
@@ -116,6 +129,7 @@ class AudioTarWriter:
         )
         json_stream.seek(0)
         self.tar_writer.write(f"{key}.json", json_stream, count=False)
+        return manifest
 
     def _maybe_resample(
         self,
@@ -130,7 +144,8 @@ class AudioTarWriter:
         OPUS_DEFAULT_SAMPLING_RATE = 48000
         if (
             format == "opus"
-            and is_torchaudio_available()
+            # Explicit bitrates can select TorchCodec without TorchAudio installed.
+            and (self.bitrate is not None or is_torchaudio_available())
             and not isinstance(get_current_audio_backend(), LibsndfileBackend)
             and sampling_rate != OPUS_DEFAULT_SAMPLING_RATE
         ):

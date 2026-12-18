@@ -41,6 +41,43 @@ There are three cut classes: :class:`~lhotse.cut.MonoCut`, :class:`~lhotse.cut.M
     :no-special-members:
     :noindex:
 
+Audio compression in Shar
+*************************
+
+Shar accepts a requested bitrate for each Opus or MP3 audio field. Values are
+in bits per second. For example, to request 24 kbps for the main recording::
+
+    from pathlib import Path
+    from lhotse import audio_backend
+
+    output_dir = Path("dataset-shar")
+    output_dir.mkdir(parents=True, exist_ok=True)
+    with audio_backend("TorchcodecBackend"):
+        cuts.to_shar(
+            output_dir,
+            fields={"recording": "opus"},
+            audio_bitrate={"recording": 24000},
+        )
+
+Custom audio fields and ``num_jobs > 1`` are supported. With ``spawn`` workers,
+select the backend via ``LHOTSE_AUDIO_BACKEND``; a parent context is not inherited.
+Omitted fields keep encoder defaults. Explicit bitrates require TorchCodec with
+FFmpeg or TorchAudio's legacy FFmpeg backend. Other built-in backends reject them;
+the default composite backend tries another available backend.
+
+Bitrates are requests, not fixed file sizes: encoders may use VBR or round to
+supported values. Explicit Opus export uses 48 kHz where the encoder requires it,
+including when TorchAudio is absent.
+
+To compare storage, export time and cached reads on a local subset::
+
+    python examples/benchmark_shar_audio_bitrate.py \
+        --cuts cuts.jsonl.gz --output-dir benchmark --num-cuts 100 --repeats 3
+
+Use a new output directory. The report records wall/CPU time and versions; reads
+include decoding, resampling to the input rate and shape/finiteness checks.
+It does not measure network storage, GPU utilization or model accuracy.
+
 CLI
 ***
 

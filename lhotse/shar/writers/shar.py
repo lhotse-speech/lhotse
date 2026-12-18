@@ -5,6 +5,7 @@ from typing import Dict, List, Literal, Optional, Tuple, Type, Union
 from lhotse import fastcopy
 from lhotse.array import Array, TemporalArray
 from lhotse.audio import Recording
+from lhotse.audio.backend import _validate_audio_bitrate
 from lhotse.cut import Cut
 from lhotse.shar.utils import to_shar_placeholder
 from lhotse.shar.writers.array import ArrayTarWriter
@@ -36,6 +37,12 @@ class SharWriter:
     The user has to specify which fields should be saved, and what compression to use for each of them.
     Currently we support ``wav``, ``flac``, ``opus``, and ``mp3`` compression for ``recording`` and custom audio fields,
     and ``lilcom`` or ``numpy`` for ``features`` and custom array fields.
+
+    ``audio_bitrate`` maps audio field names to requested bitrates in bits per
+    second, e.g. ``{"recording": 24000}``. Each named field must be exported as
+    ``opus`` or ``mp3``. Omitted fields use encoder defaults. Explicit bitrates
+    require TorchcodecBackend or TorchaudioFFMPEGBackend; unsupported backends
+    raise an error instead of using their defaults.
 
     Example::
 
@@ -81,7 +88,10 @@ class SharWriter:
         shard_offset: int = 0,
         compress_jsonl: bool = True,
         create_index: bool = True,
+        audio_bitrate: Optional[Dict[str, int]] = None,
     ) -> None:
+        audio_bitrate = ifnone(audio_bitrate, {})
+        _validate_audio_bitrates(fields, audio_bitrate)
         self.output_dir = str(output_dir)
         self.shard_size = shard_size
         self.fields = fields
@@ -125,6 +135,7 @@ class SharWriter:
                 shard_size=self.shard_size,
                 shard_offset=self.initial_shard_offset,
                 on_shard_complete=callback,
+                **({"bitrate": audio_bitrate[field]} if field in audio_bitrate else {}),
             )
 
     @property
@@ -199,7 +210,7 @@ class SharWriter:
                     # we have to update the recording manifest accordingly
                     recording.sources[0].channels = cut_channels
                     recording.channel_ids = cut_channels
-                self.writers["recording"].write(
+                recording = self.writers["recording"].write(
                     cut.id,
                     data,
                     cut.sampling_rate,
@@ -260,9 +271,11 @@ class SharWriter:
                             placeholder_obj.channel_ids = cut.custom[
                                 channel_selector_key
                             ]
-                    self.writers[key].write(
+                    written_manifest = self.writers[key].write(
                         cut.id, data, manifest=placeholder_obj, **kwargs
                     )
+                    if isinstance(val, Recording):
+                        placeholder_obj = written_manifest
                     cut = fastcopy(cut, custom=cut.custom.copy())
                     cut.custom.pop(channel_selector_key, None)  # no longer needed
                     setattr(cut, key, placeholder_obj)
@@ -286,6 +299,19 @@ class SharWriter:
 
         if "cuts" in self.writers:
             self.writers["cuts"].write(cut)
+
+
+def _validate_audio_bitrates(
+    fields: Dict[str, str], audio_bitrate: Optional[Dict[str, int]]
+) -> None:
+    for field, bitrate in ifnone(audio_bitrate, {}).items():
+        if field not in fields or fields[field] not in ("opus", "mp3"):
+            raise ValueError(
+                f"audio_bitrate field '{field}' must be exported as opus or mp3."
+            )
+        if bitrate is None:
+            raise ValueError("audio_bitrate values must be positive integers.")
+        _validate_audio_bitrate(bitrate, fields[field])
 
 
 def resolve_writer(name: str, compress_jsonl: bool = True) -> Tuple[FieldWriter, str]:
