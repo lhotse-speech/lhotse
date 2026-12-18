@@ -101,7 +101,8 @@ class AudioTarWriter:
         sampling_rate: int,
         manifest: Recording,
         original_format: Optional[str] = None,
-    ) -> None:
+    ) -> Recording:
+        """Write audio and return its stored recording manifest."""
         save_format = self.resolve_format(original_format)
 
         value, manifest, sampling_rate = self._maybe_resample(
@@ -128,6 +129,7 @@ class AudioTarWriter:
         )
         json_stream.seek(0)
         self.tar_writer.write(f"{key}.json", json_stream, count=False)
+        return manifest
 
     def _maybe_resample(
         self,
@@ -142,7 +144,8 @@ class AudioTarWriter:
         OPUS_DEFAULT_SAMPLING_RATE = 48000
         if (
             format == "opus"
-            and is_torchaudio_available()
+            # Explicit bitrates can select TorchCodec without TorchAudio installed.
+            and (self.bitrate is not None or is_torchaudio_available())
             and not isinstance(get_current_audio_backend(), LibsndfileBackend)
             and sampling_rate != OPUS_DEFAULT_SAMPLING_RATE
         ):

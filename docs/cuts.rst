@@ -59,32 +59,24 @@ in bits per second. For example, to request 24 kbps for the main recording::
             audio_bitrate={"recording": 24000},
         )
 
-``audio_bitrate`` also accepts custom audio field names and works with
-``num_jobs > 1``. For worker processes started with ``spawn``, select the backend
-with the ``LHOTSE_AUDIO_BACKEND`` environment variable before starting the export;
-a backend context in the parent process does not configure those workers.
+Custom audio fields and ``num_jobs > 1`` are supported. With ``spawn`` workers,
+select the backend via ``LHOTSE_AUDIO_BACKEND``; a parent context is not inherited.
+Omitted fields keep encoder defaults. Explicit bitrates require TorchCodec with
+FFmpeg or TorchAudio's legacy FFmpeg backend. Other built-in backends reject them;
+the default composite backend tries another available backend.
 
-Fields omitted from ``audio_bitrate`` keep their encoder defaults. Explicit
-bitrates require TorchCodec and its FFmpeg libraries, or the FFmpeg backend in
-older TorchAudio releases. LibsndfileBackend and TorchaudioDefaultBackend reject
-explicit bitrates. The default composite backend tries another available backend
-when one cannot apply the request.
+Bitrates are requests, not fixed file sizes: encoders may use VBR or round to
+supported values. Explicit Opus export uses 48 kHz where the encoder requires it,
+including when TorchAudio is absent.
 
-Encoders may use variable bitrate or round to a supported value. Actual file
-sizes include container overhead. This option does not change Opus sampling-rate
-handling or establish that a compression level preserves model accuracy.
-
-``examples/benchmark_shar_audio_bitrate.py`` compares WAV, FLAC and Opus export
-size, export time and read time on a fixed subset of a local CutSet. It checks
-decoded shapes and finite samples, and resamples each output to its input rate
-before measuring read completion. Use a new output directory for each run::
+To compare storage, export time and cached reads on a local subset::
 
     python examples/benchmark_shar_audio_bitrate.py \
         --cuts cuts.jsonl.gz --output-dir benchmark --num-cuts 100 --repeats 3
 
-The JSON report includes per-run wall time, process CPU time and package versions.
-Read timings can include filesystem cache hits; the script does not measure
-network storage, GPU utilization or model accuracy.
+Use a new output directory. The report records wall/CPU time and versions; reads
+include decoding, resampling to the input rate and shape/finiteness checks.
+It does not measure network storage, GPU utilization or model accuracy.
 
 CLI
 ***

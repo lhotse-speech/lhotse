@@ -778,6 +778,9 @@ class CutSet(Serializable, AlgorithmMixin):
             num_jobs, int
         ), f"The number of jobs must be an integer greater than 0 (got {num_jobs})."
 
+        from lhotse.shar.writers.shar import _validate_audio_bitrates
+
+        _validate_audio_bitrates(fields, audio_bitrate)
         if num_jobs == 1:
             return _export_to_shar_single(
                 cuts=self,

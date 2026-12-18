@@ -26,6 +26,18 @@ import torch
 from lhotse import CutSet, audio_backend
 
 
+def command_output(*args):
+    try:
+        return subprocess.check_output(
+            args,
+            cwd=Path(__file__).resolve().parents[1],
+            stderr=subprocess.DEVNULL,
+            text=True,
+        ).strip()
+    except (OSError, subprocess.CalledProcessError):
+        return None
+
+
 def measure(fn):
     wall = time.perf_counter()
     cpu = time.process_time()
@@ -60,6 +72,9 @@ def main():
     args = parser.parse_args()
     if min(args.num_cuts, args.repeats, args.threads) <= 0:
         parser.error("num-cuts, repeats and threads must be positive")
+    revision = command_output("git", "rev-parse", "HEAD")
+    diff = command_output("git", "diff", "HEAD")
+    ffmpeg_version = command_output("ffmpeg", "-version")
     args.output_dir.mkdir(parents=True, exist_ok=False)
     torch.set_num_threads(args.threads)
     cuts = CutSet.from_file(args.cuts).subset(first=args.num_cuts).to_eager()
@@ -124,8 +139,6 @@ def main():
             }
             results.append(result)
             print(json.dumps(result), flush=True)
-    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
-    dirty = bool(subprocess.check_output(["git", "diff", "HEAD"], text=True))
     report = {
         "environment": {
             "platform": platform.platform(),
@@ -141,14 +154,12 @@ def main():
                 )
             },
             "revision": revision,
-            "dirty": dirty,
+            "dirty": None if diff is None else bool(diff),
             "torch_threads": args.threads,
             "cpu_count": os.cpu_count(),
             "processor": platform.processor(),
             "libsndfile": sf.__libsndfile_version__,
-            "ffmpeg": subprocess.check_output(
-                ["ffmpeg", "-version"], text=True
-            ).splitlines()[0],
+            "ffmpeg": ffmpeg_version.splitlines()[0] if ffmpeg_version else None,
             "encoder_backend": "TorchcodecBackend",
             "decoder_backend": "LibsndfileBackend",
         },
