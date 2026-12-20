@@ -182,7 +182,7 @@ def trim_supervisions_to_recordings(
     trimmed = 0
     for s in supervisions:
         end = id2rec[s.recording_id].duration
-        if s.start > end:
+        if s.start >= end:
             removed += 1
             continue
         if s.end > end:
@@ -191,7 +191,7 @@ def trim_supervisions_to_recordings(
         sups.append(s)
     if verbose and removed:
         logging.warning(
-            f"Removed {removed} supervisions starting after the end of the recording."
+            f"Removed {removed} supervisions starting at or after the end of the recording."
         )
     if verbose and trimmed:
         logging.warning(
