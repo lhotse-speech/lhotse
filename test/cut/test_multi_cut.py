@@ -4,10 +4,23 @@ from functools import cached_property
 import numpy as np
 import pytest
 
-from lhotse import CutSet, Features, MonoCut, MultiCut, NumpyFilesWriter, Recording
+from lhotse import (
+    CutSet,
+    Features,
+    MonoCut,
+    MultiCut,
+    NumpyFilesWriter,
+    Recording,
+    SupervisionSegment,
+)
 from lhotse.array import Array, TemporalArray
 from lhotse.features.io import MemoryRawWriter
-from lhotse.testing.dummies import dummy_alignment, dummy_recording, dummy_supervision
+from lhotse.testing.dummies import (
+    dummy_alignment,
+    dummy_multi_channel_recording,
+    dummy_recording,
+    dummy_supervision,
+)
 
 
 @pytest.mark.parametrize("channels", [[1, 0], [1]])
@@ -181,3 +194,26 @@ def test_multi_cut_from_mono_ignores_cached_attributes():
     assert multi.recording is recording
     np.testing.assert_array_equal(multi.load_audio(), cut.load_audio())
     assert cut.cached_duration == 0.5
+
+
+def test_multi_cut_to_mono_downmix_keeps_each_supervision_once():
+    cut = MultiCut(
+        id="cut",
+        start=0.0,
+        duration=10.0,
+        channel=[0, 1],
+        recording=dummy_multi_channel_recording(
+            0, channel_ids=[0, 1], duration=10.0, with_data=True
+        ),
+        supervisions=[
+            SupervisionSegment("both", "rec", start=1, duration=2, channel=[0, 1]),
+            SupervisionSegment("second", "rec", start=6, duration=3, channel=1),
+        ],
+    )
+
+    mono = cut.to_mono(mono_downmix=True)
+
+    assert [(s.id, s.start, s.duration) for s in mono.supervisions] == [
+        ("both", 1, 2),
+        ("second", 6, 3),
+    ]
