@@ -429,3 +429,36 @@ def test_kaldi_export(tmp_path, replace, prefix):
         assert float(seg_orig[2]) == pytest.approx(float(seg[2]))
 
     return
+
+
+@pytest.mark.parametrize("channels", [[0], [0, 1]])
+def test_export_to_kaldi_supervision_without_text(tmp_path, channels):
+    recording = lhotse.Recording(
+        id="reco",
+        sources=[
+            lhotse.audio.AudioSource(type="file", channels=channels, source="reco.wav")
+        ],
+        sampling_rate=8000,
+        num_samples=80000,
+        duration=10.0,
+    )
+    supervision = lhotse.SupervisionSegment(
+        id="utt",
+        recording_id="reco",
+        start=1.0,
+        duration=2.0,
+        channel=channels if len(channels) > 1 else 0,
+        speaker="spk",
+    )
+
+    lhotse.kaldi.export_to_kaldi(
+        lhotse.RecordingSet.from_recordings([recording]),
+        lhotse.SupervisionSet.from_segments([supervision]),
+        output_dir=tmp_path,
+    )
+
+    # load_kaldi_text_file() reads an ID-only line as an empty transcript.
+    lines = (tmp_path / "text").read_text().splitlines()
+    assert [line.split() for line in lines] == [
+        ["utt"] if len(channels) == 1 else [f"utt-{c}"] for c in channels
+    ]

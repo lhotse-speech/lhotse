@@ -373,7 +373,7 @@ def export_to_kaldi(
 
         # text
         save_kaldi_text_mapping(
-            data={sup.id: sup.text for sup in supervisions},
+            data={sup.id: sup.text or "" for sup in supervisions},
             path=output_dir / "text",
         )
         # utt2spk
@@ -440,7 +440,7 @@ def export_to_kaldi(
         # text
         save_kaldi_text_mapping(
             data={
-                sup.id + f"-{channel}": sup.text
+                sup.id + f"-{channel}": sup.text or ""
                 for sup in supervisions
                 for channel in to_list(sup.channel)
             },
