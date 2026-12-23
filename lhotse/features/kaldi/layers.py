@@ -930,7 +930,8 @@ def create_frame_window(window_size, window_type: str = "povey", blackman_coeff=
     elif window_type == RECTANGULAR:
         return torch.ones(window_size, dtype=torch.get_default_dtype())
     elif window_type == BLACKMAN:
-        a = 2 * math.pi / window_size
+        # Kaldi's window spans N - 1 intervals, like the symmetric windows above.
+        a = 2 * math.pi / (window_size - 1)
         window_function = torch.arange(window_size, dtype=torch.get_default_dtype())
         return (
             blackman_coeff
