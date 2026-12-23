@@ -81,6 +81,15 @@ def test_supervision_with_alignment(external_supervision_set, type="word"):
     assert sup_ali.alignment["word"] == ali
 
 
+def test_with_alignment_does_not_modify_existing_alignment():
+    phones = [AlignmentItem("a", 0.0, 0.1)]
+    segment = dummy_supervision(0, alignment={"phone": phones})
+    words = [AlignmentItem("apple", 0.0, 0.5)]
+    updated = segment.with_alignment(kind="word", alignment=words)
+    assert segment.alignment == {"phone": phones}
+    assert updated.alignment == {"phone": phones, "word": words}
+
+
 def test_alignment_serialize_deserialize():
     item = AlignmentItem("ciao", start=0, duration=2.0, score=0.96)
     item_rec = AlignmentItem.deserialize(item.serialize())
@@ -215,6 +224,24 @@ def test_supervision_set_with_alignment_from_ctm_with_scores(
     assert external_supervision_set_with_scores["segment-3"].alignment == {"word": []}
     for seg in external_supervision_set_with_scores:
         assert type(seg) == SupervisionSegment
+
+
+def test_ctm_replaces_only_the_requested_alignment(tmp_path):
+    phones = [AlignmentItem("a", 0.0, 0.1)]
+    old_words = [AlignmentItem("old", 0.0, 0.2)]
+    segments = [
+        dummy_supervision(i, alignment={"phone": phones, "word": old_words})
+        for i in range(2)
+    ]
+    ctm = tmp_path / "words.ctm"
+    ctm.write_text(f"{segments[0].recording_id} 0 0.10 0.20 apple 0.9\n")
+    updated = SupervisionSet.from_segments(segments).with_alignment_from_ctm(ctm)
+
+    for segment, words in zip(segments, [[AlignmentItem("apple", 0.1, 0.2, 0.9)], []]):
+        result = updated[segment.id]
+        assert result == fastcopy(segment, alignment={"phone": phones, "word": words})
+        assert SupervisionSegment.from_dict(result.to_dict()) == result
+        assert segment.alignment == {"phone": phones, "word": old_words}
 
 
 def test_supervision_set_write_alignment_to_ctm(external_supervision_set, tmp_path):
