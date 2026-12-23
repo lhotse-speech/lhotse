@@ -235,9 +235,7 @@ class SupervisionSegment(CustomFieldMixin):
     def with_alignment(
         self, kind: str, alignment: List[AlignmentItem]
     ) -> "SupervisionSegment":
-        alis = self.alignment
-        if alis is None:
-            alis = {}
+        alis = self.alignment.copy() if self.alignment is not None else {}
         alis[kind] = alignment
         return fastcopy(self, alignment=alis)
 
@@ -642,9 +640,10 @@ class SupervisionSet(Serializable, AlgorithmMixin):
         verbose: bool = False,
     ) -> "SupervisionSet":
         """
-        Add alignments from CTM file to the supervision set.
+        Replace alignments of the requested type from a CTM file, preserving other types.
+        Segments with no matching entries receive an empty list for that type.
 
-        :param ctm: Path to CTM file.
+        :param ctm_file: Path to CTM file.
         :param type: Alignment type (optional, default = `word`).
         :param match_channel: if True, also match channel between CTM and SupervisionSegment
         :param verbose: if True, show progress bar
@@ -693,11 +692,11 @@ class SupervisionSet(Serializable, AlgorithmMixin):
                         and (seg.channel == word[1] or not match_channel)
                     ]
                     num_overspanned += len(alignment)
-                    segments.append(fastcopy(seg, alignment={type: alignment}))
+                    segments.append(seg.with_alignment(kind=type, alignment=alignment))
             else:
                 segments.extend(
                     [
-                        fastcopy(s, alignment={type: []})
+                        s.with_alignment(kind=type, alignment=[])
                         for s in self.find(recording_id=reco_id)
                     ]
                 )
