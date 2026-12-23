@@ -963,6 +963,42 @@ class MixedCut(Cut):
             ],
         )
 
+    def narrowband(
+        self, codec: str, restore_orig_sr: bool = True, affix_id: bool = True
+    ) -> "MixedCut":
+        """
+        Return a new ``MixedCut`` that will lazily apply narrowband effect to each track.
+
+        :param codec: Codec name.
+        :param restore_orig_sr: Restore original sampling rate.
+        :param affix_id: When true, we will modify the ``MixedCut.id`` field
+            by affixing it with "_nb_{codec}".
+        :return: a modified copy of the current ``MixedCut``.
+        """
+        # Pre-conditions
+        assert (
+            self.has_recording
+        ), "Cannot apply narrowband effect on a MixedCut without Recording."
+        if self.has_features:
+            logging.warning(
+                "Attempting to apply narrowband effect on a MixedCut that references pre-computed features. "
+                "The feature manifest(s) will be detached, as we do not support feature-domain "
+                "narrowband effect."
+            )
+        return fastcopy(
+            self,
+            id=f"{self.id}_nb_{codec}" if affix_id else self.id,
+            tracks=[
+                fastcopy(
+                    track,
+                    cut=track.cut.narrowband(
+                        codec=codec, restore_orig_sr=restore_orig_sr, affix_id=affix_id
+                    ),
+                )
+                for track in self.tracks
+            ],
+        )
+
     def clip_amplitude(
         self,
         hard: bool = False,
