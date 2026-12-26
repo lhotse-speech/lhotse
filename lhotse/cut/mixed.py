@@ -1750,7 +1750,7 @@ class MixedCut(Cut):
 
         # the sampling rate is arbitrary, ensures there are no float precision errors
         mstart = sups[0].start
-        mend = sups[-1].end
+        mend = max(s.end for s in sups)
         mduration = add_durations(mend, -mstart, sampling_rate=self.sampling_rate)
 
         custom_keys = set(
@@ -1808,7 +1808,9 @@ class MixedCut(Cut):
         )
 
         new_cut = self.drop_supervisions()
-        new_cut._first_non_padding_cut.supervisions = [msup]
+        # Convert the merged interval back to the local time of the destination track.
+        track = new_cut.first_non_padding_track
+        track.cut.supervisions = [msup.with_offset(-track.offset)]
         return new_cut
 
     def filter_supervisions(

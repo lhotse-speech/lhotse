@@ -2,7 +2,7 @@ import pytest
 
 from lhotse import CutSet, MonoCut
 from lhotse.cut import PaddingCut
-from lhotse.supervision import AlignmentItem
+from lhotse.supervision import AlignmentItem, SupervisionSegment
 from lhotse.testing.dummies import (
     DummyManifest,
     dummy_cut,
@@ -285,3 +285,77 @@ def test_cut_set_merge_supervisions():
     cuts = DummyManifest(CutSet, begin_id=0, end_id=2)
     mcuts = cuts.merge_supervisions()
     assert cuts == mcuts
+
+
+@pytest.mark.parametrize("inner_start", [0.25, 0.5])
+def test_mono_cut_merge_nested_supervisions(inner_start):
+    cut = dummy_cut(0)
+    cut.supervisions = [
+        SupervisionSegment("a", cut.recording_id, 0.25, 0.75, text="outer"),
+        SupervisionSegment("b", cut.recording_id, inner_start, 0.125, text="inner"),
+    ]
+
+    with pytest.warns(UserWarning, match="merging overlapping"):
+        merged = cut.merge_supervisions()
+
+    (sup,) = merged.supervisions
+    assert sup.text == "outer inner"
+    assert (sup.start, sup.end) == (0.25, 1.0)
+    (trimmed,) = merged.trim_to_supervisions()
+    assert trimmed.num_samples == 12000
+
+
+@pytest.mark.parametrize("merge_channels", [True, False])
+def test_multi_cut_merge_nested_supervisions(merge_channels):
+    cut = dummy_multi_cut(0)
+    cut.supervisions = [
+        SupervisionSegment("a", cut.recording_id, 0, 1, channel=[0]),
+        SupervisionSegment("b", cut.recording_id, 0.25, 0.25, channel=[0]),
+        SupervisionSegment("c", cut.recording_id, 0.5, 0.25, channel=[1]),
+    ]
+
+    merged = cut.merge_supervisions(merge_channels=merge_channels)
+
+    assert [(s.channel, s.start, s.end) for s in merged.supervisions] == (
+        [([0, 1], 0, 1)] if merge_channels else [([0], 0, 1), ([1], 0.5, 0.75)]
+    )
+
+
+def test_mixed_cut_merge_nested_supervisions():
+    outer = dummy_cut(0, supervisions=[dummy_supervision(0, text=None, alignment=None)])
+    inner = dummy_cut(
+        1,
+        supervisions=[dummy_supervision(1, duration=0.25, text=None, alignment=None)],
+    )
+    mixed = outer.mix(inner, offset_other_by=0.25)
+
+    (sup,) = mixed.merge_supervisions().supervisions
+
+    assert (sup.start, sup.end, sup.channel) == (0, 1, -1)
+
+
+def test_merge_nested_supervisions_after_left_padding():
+    from lhotse.dataset.speech_recognition import validate_for_asr
+
+    cut = dummy_multi_cut(0).drop_features()
+    words = [AlignmentItem("outer", 0, 1), AlignmentItem("inner", 0.25, 0.25)]
+    cut.supervisions = [
+        SupervisionSegment(
+            id=w.symbol,
+            recording_id=cut.recording_id,
+            start=w.start,
+            duration=w.duration,
+            channel=[0, 1],
+            alignment={"word": [w]},
+        )
+        for w in words
+    ]
+    padded = cut.pad(duration=1.25, direction="left")
+
+    merged = padded.merge_supervisions()
+    validate_for_asr(CutSet.from_cuts([merged]))
+    (sup,) = merged.supervisions
+    assert (sup.start, sup.end) == (0.25, 1.25)
+    assert sup.alignment["word"] == words
+    (trimmed,) = merged.trim_to_supervisions(keep_all_channels=True)
+    assert trimmed.num_samples == 16000
