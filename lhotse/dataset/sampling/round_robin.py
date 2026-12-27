@@ -217,7 +217,11 @@ class RoundRobinSampler(CutSampler):
             self._nondepleted_samplers_indices.pop(self._cur_sampler_idx)
             if self.stop_early or len(self._nondepleted_samplers_indices) == 0:
                 raise
-            self._set_next_idx()
+            if self.randomize is False:
+                # pop() moved the next sampler into this slot. Wrap if we removed the last one.
+                self._cur_sampler_idx %= len(self._nondepleted_samplers_indices)
+            else:
+                self._set_next_idx()
             return self._next_batch()
 
         self._set_next_idx()

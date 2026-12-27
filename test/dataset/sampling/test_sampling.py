@@ -855,6 +855,27 @@ def test_round_robin_sampler(randomize):
     # ... and so on
 
 
+@pytest.mark.parametrize(
+    "sizes, expected",
+    [
+        ((1, 3, 3), [1, 2, 3, 2, 3, 2, 3]),
+        ((3, 1, 3), [1, 2, 3, 1, 3, 1, 3]),
+        ((3, 3, 1), [1, 2, 3, 1, 2, 1, 2]),
+    ],
+)
+def test_round_robin_order_after_sampler_exhaustion(sizes, expected):
+    sampler = RoundRobinSampler(
+        *(
+            SimpleCutSampler(
+                DummyManifest(CutSet, begin_id=0, end_id=size * batch_size),
+                max_cuts=batch_size,
+            )
+            for batch_size, size in enumerate(sizes, start=1)
+        )
+    )
+    assert [len(batch) for batch in sampler] == expected
+
+
 @pytest.mark.parametrize("num_workers", [0, 1, 2, 3])
 def test_nonrandomized_round_robin_sampler_keeps_round_robin_property_in_iterable_dataset(
     num_workers,
