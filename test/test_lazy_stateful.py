@@ -487,6 +487,45 @@ class TestLazyIteratorChainStateful:
 
             assert first_k + remaining == all_items
 
+    @pytest.mark.parametrize("indexed", [False, True])
+    def test_restore_in_later_pass_reads_sources_not_started_yet(
+        self, tmp_path, indexed
+    ):
+        """Regression: a checkpoint taken in shard A of the second pass must not
+        restore shard B at the end position it reached in the first pass.
+        Previously, shard B yielded nothing after the restore."""
+        from lhotse.lazy import GraphOriginDict, LazyIndexedManifestIterator
+
+        with (
+            jsonl_file(tmp_path, n=5, name="a.jsonl") as p1,
+            jsonl_file(tmp_path, n=5, name="b.jsonl") as p2,
+        ):
+
+            def make():
+                if indexed:
+                    sources = [
+                        LazyIndexedManifestIterator(p, decode=GraphOriginDict)
+                        for p in (p1, p2)
+                    ]
+                else:
+                    sources = [LazyJsonlIterator(p) for p in (p1, p2)]
+                return LazyRepeater(LazyIteratorChain(*sources), times=2)
+
+            all_items = list(make())
+            assert len(all_items) == 20
+
+            # Interrupted: consume 12 items (into shard A of epoch 1)
+            pipe1 = make()
+            gen1 = iter(pipe1)
+            first_k = consume(gen1, 12)
+            sd = pipe1.state_dict()
+
+            pipe2 = make()
+            pipe2.load_state_dict(sd)
+            remaining = list(pipe2)
+
+            assert first_k + remaining == all_items
+
 
 # ---------------------------------------------------------------------------
 # LazyIteratorMultiplexer

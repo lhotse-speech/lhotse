@@ -893,18 +893,25 @@ class LazyIteratorChain(IteratorNode):
             # resolved seed) are enough to reconstruct permutation deterministically.
             self._restored = True
             return
-        # Sequential path: sources before current_iter_idx in iter_order were
-        # already exhausted in the restored pass and are not read again in it.
+        # Sequential path: only the source at current_iter_idx in iter_order
+        # continues from its saved position. Sources before it were exhausted
+        # in the restored pass, and sources after it have not been started in
+        # it yet; their saved positions are left over from an earlier pass, so
+        # both kinds start a new pass when they are read next.
         order = (
             self._iter_order
             if self._iter_order is not None
             else list(range(len(self.sources)))
         )
-        active = set(order[self._current_iter_idx :])
+        current = (
+            order[self._current_iter_idx]
+            if self._current_iter_idx < len(order)
+            else None
+        )
         for i, (s, inner_sd) in enumerate(
             zip(self.sources, sd.get("inner_states", []))
         ):
-            if i in active:
+            if i == current:
                 _try_restore_child_state(s, inner_sd)
             else:
                 _restore_exhausted_child_state(s, inner_sd)
