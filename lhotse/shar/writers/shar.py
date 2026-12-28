@@ -6,6 +6,7 @@ from lhotse import fastcopy
 from lhotse.array import Array, TemporalArray
 from lhotse.audio import Recording
 from lhotse.cut import Cut
+from lhotse.features import Features
 from lhotse.shar.utils import to_shar_placeholder
 from lhotse.shar.writers.array import ArrayTarWriter
 from lhotse.shar.writers.audio import AudioTarWriter
@@ -187,6 +188,27 @@ class SharWriter:
             )
 
     def write(self, cut: Cut) -> None:
+        # The written cut starts at 0 because exported data covers only its span.
+        # Data that is not exported keeps its timing relative to the original
+        # recording, so for a cut with an offset it would load the wrong span.
+        if cut.start != 0:
+            unexported = [
+                key
+                for key, val in [
+                    ("recording", cut.recording),
+                    ("features", cut.features),
+                    *ifnone(cut.custom, {}).items(),
+                ]
+                if isinstance(val, (Recording, Features, TemporalArray))
+                and key not in self.fields
+            ]
+            if unexported:
+                raise ValueError(
+                    f"Cannot write cut '{cut.id}' with start={cut.start} to Shar: "
+                    f"its fields {unexported} are not exported, and they would no "
+                    f"longer be aligned with the cut, which is written with start=0. "
+                    f"Add them to 'fields' or drop them from the cut."
+                )
 
         # Handle audio.
         if "recording" in self.fields:

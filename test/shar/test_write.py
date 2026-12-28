@@ -766,3 +766,52 @@ def test_shar_writer_truncates_temporal_array_and_features(tmp_path: Path):
     np.testing.assert_array_equal(trunc_feats, ref_feats[20:-20, :])
     assert trunc_indxs.shape == (60,)
     np.testing.assert_array_equal(trunc_indxs, ref_indxs[20:-20])
+
+
+def _cut_with_audio_and_features_on_disk(tmp_path: Path):
+    import soundfile as sf
+
+    from lhotse import Recording
+    from lhotse.testing.dummies import dummy_features
+
+    audio = np.random.default_rng(0).uniform(-0.5, 0.5, 16000).astype(np.float32)
+    sf.write(tmp_path / "audio.wav", audio, 16000, subtype="FLOAT")
+    cut = Recording.from_file(tmp_path / "audio.wav", recording_id="rec").to_cut()
+    cut.features = dummy_features(0)
+    return cut
+
+
+@pytest.mark.parametrize("fields", [{"recording": "wav"}, {"features": "numpy"}, {}])
+def test_shar_writer_rejects_unexported_data_of_cut_with_offset(
+    tmp_path: Path, fields: dict
+):
+    # The written cut starts at 0, but data that is not exported keeps its
+    # timing relative to the original recording, so it would load the wrong span.
+    cut = _cut_with_audio_and_features_on_disk(tmp_path)
+    cut = cut.truncate(offset=0.2, duration=0.6)
+    out_dir = tmp_path / "shar"
+    out_dir.mkdir()
+    with SharWriter(
+        out_dir, fields=fields, shard_size=None, warn_unused_fields=False
+    ) as writer:
+        with pytest.raises(ValueError, match="not exported"):
+            writer.write(cut)
+
+
+@pytest.mark.parametrize("fields", [{"recording": "wav"}, {"features": "numpy"}, {}])
+def test_shar_writer_keeps_unexported_data_of_cut_without_offset(
+    tmp_path: Path, fields: dict
+):
+    cut = _cut_with_audio_and_features_on_disk(tmp_path)
+    ref_audio = cut.load_audio()
+    ref_feats = cut.load_features()
+    out_dir = tmp_path / "shar"
+    out_dir.mkdir()
+    with SharWriter(
+        out_dir, fields=fields, shard_size=None, warn_unused_fields=False
+    ) as writer:
+        writer.write(cut)
+
+    restored = CutSet.from_shar(in_dir=out_dir)[0]
+    np.testing.assert_allclose(restored.load_audio(), ref_audio, atol=1e-4)
+    np.testing.assert_array_equal(restored.load_features(), ref_feats)
