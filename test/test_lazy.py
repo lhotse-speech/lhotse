@@ -48,6 +48,27 @@ def test_combine_lazy(manifest_type):
 @pytest.mark.parametrize(
     "manifest_type", [RecordingSet, SupervisionSet, FeatureSet, CutSet]
 )
+def test_combine_filtered_lazy(manifest_type):
+    first = DummyManifest(manifest_type, begin_id=0, end_id=3)
+    second = DummyManifest(manifest_type, begin_id=3, end_id=5)
+    for idx, item in enumerate(first):
+        item.duration = idx + 1
+
+    def keep(item):
+        return item.duration != 2
+
+    with as_lazy(first) as lazy_first:
+        combined = lazy_first.filter(keep) + second
+        expected = [item for item in first if keep(item)] + list(second)
+        for _ in range(2):
+            assert list(combined) == expected
+        with pytest.raises(TypeError):
+            len(combined)
+
+
+@pytest.mark.parametrize(
+    "manifest_type", [RecordingSet, SupervisionSet, FeatureSet, CutSet]
+)
 def test_subset_first_lazy(manifest_type):
     any_set = DummyManifest(manifest_type, begin_id=0, end_id=200)
     expected = DummyManifest(manifest_type, begin_id=0, end_id=10)

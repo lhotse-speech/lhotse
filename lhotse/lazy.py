@@ -822,7 +822,6 @@ class LazyIteratorChain(IteratorNode):
             self._iter_order = order
             self._current_iter_idx = 0
         self._iter_order = order
-        cum = self._cumulative_lengths()
         # The property walks the whole source graph; evaluate it once, not per item.
         attach_origin = self.has_constant_time_access and not self.shuffle_iters
         for idx in range(start_idx, len(order)):
