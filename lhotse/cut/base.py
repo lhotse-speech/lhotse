@@ -626,7 +626,13 @@ class Cut:
                 or not segment.alignment[type]
             ):
                 continue
-            alignments = sorted(segment.alignment[type], key=lambda a: a.start)
+            # Blank alignment items denote pauses, including at the beginning.
+            alignments = sorted(
+                (item for item in segment.alignment[type] if item.symbol.strip()),
+                key=lambda a: a.start,
+            )
+            if not alignments:
+                continue
 
             # Merge the alignments if needed. We also keep track of the indices of the
             # merged alignments in the original list. This is needed to create the
@@ -636,10 +642,6 @@ class Cut:
             # track of merged segments.
             merged_alignments = [(alignments[0], [0])]
             for i, item in enumerate(alignments[1:]):
-                # If alignment item is blank, skip it. Sometimes, blank alignment items
-                # are used to denote pauses in the utterance.
-                if item.symbol.strip() == "":
-                    continue
                 prev_item, prev_indices = merged_alignments[-1]
                 if (
                     item.start - prev_item.end <= max_pause
