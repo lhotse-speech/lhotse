@@ -206,7 +206,9 @@ def test_filter_over_infinite_repeat_of_indexed_shar_ends_on_dead_partition(
         source = LazyIndexedSharIterator(
             in_dir=indexed_shar_dir, shuffle=shuffle, seed=42
         )
-        filtered = CutSet(source).repeat(preserve_id=True).filter(reject)
+        filtered = (
+            CutSet(source).repeat(preserve_id=True).filter(reject, pass_invariant=True)
+        )
         with pytest.warns(UserWarning, match="ending iteration"):
             assert list(filtered) == []
     assert len(calls) == 9

@@ -351,10 +351,15 @@ the node yields the same items, in any order, i.e. its DP rank / worker slice
 does not change between passes. ``LazyIndexedManifestIterator`` and
 ``LazyIndexedSharIterator`` set it; ``LazyIteratorChain`` sets it only without
 ``shuffle_iters``, because the global shuffle draws a new slice every pass;
-``LazyFilter`` and ``LazyMapper`` delegate to their source. A ``LazyFilter``
-over an infinite ``repeat()`` ends with a warning after a complete pass accepts
-no item only when the repeated source has stable membership; otherwise it warns
-once and keeps reading.
+``LazyMapper`` delegates to its source, as does ``LazyFilter`` when its
+predicate is declared pass-invariant.
+
+For a fixed per-row filter such as a transcript check, use
+``cuts.repeat().filter(has_transcript, pass_invariant=True)`` if the transcript
+is unchanged by upstream transforms. With stable worker membership this ends
+iteration after a complete pass accepts nothing. Leave the default for filters
+that depend on random draws, repeat IDs, Shar epochs, or varying transforms.
+Those filters warn once after an empty pass and keep reading.
 
 Property summary for built-in iterators
 ---------------------------------------

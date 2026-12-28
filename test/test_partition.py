@@ -1148,7 +1148,7 @@ def _repeat(path):
 
 
 def _filtered_repeat(path, predicate=_keep_rows_0_and_6):
-    return LazyFilter(_repeat(path), _CallBudget(predicate))
+    return LazyFilter(_repeat(path), _CallBudget(predicate), pass_invariant=True)
 
 
 def _dead_partition_mux(small, large):
@@ -1166,17 +1166,22 @@ def _identity(cut):
     [
         lambda path: _filtered_repeat(path),
         lambda path: LazyFilter(
-            LazyMapper(_repeat(path), _identity), _CallBudget(_keep_rows_0_and_6)
+            LazyMapper(_repeat(path), _identity),
+            _CallBudget(_keep_rows_0_and_6),
+            pass_invariant=True,
         ),
         lambda path: LazyFilter(_filtered_repeat(path), _CallBudget(_keep_all)),
         lambda path: LazyFilter(
-            _filtered_repeat(path, _keep_all), _CallBudget(_keep_rows_0_and_6)
+            _filtered_repeat(path, _keep_all),
+            _CallBudget(_keep_rows_0_and_6),
+            pass_invariant=True,
         ),
         lambda path: LazyFilter(
             LazyRepeater(
                 LazyIteratorChain(LazyIndexedManifestIterator(path)), preserve_id=True
             ),
             _CallBudget(_keep_rows_0_and_6),
+            pass_invariant=True,
         ),
     ],
     ids=[
@@ -1197,6 +1202,19 @@ def test_filter_over_infinite_repeat_ends_on_dead_partition(
             assert list(make_pipeline(small)) == []
 
 
+def test_filter_can_accept_a_later_repeat_id(tmp_path):
+    path = tmp_path / "cuts.jsonl"
+    DummyManifest(CutSet, begin_id=0, end_id=1).to_jsonl(path)
+    cuts = CutSet.from_file(path, indexed=True)
+
+    def keep(cut):
+        return cut.id.endswith("_repeat3")
+
+    filtered = cuts.repeat().filter(_CallBudget(keep))
+    with pytest.warns(UserWarning, match="iteration continues"):
+        assert next(iter(filtered)).id == "dummy-mono-cut-0000_repeat3"
+
+
 def test_filter_over_infinite_repeat_keeps_reshuffled_partition(tmp_path):
     """``from_files`` reshuffles the partition every pass, so rank 0 of 4 reads
     rows 0, 1, 2, 3, 2, ... of a 4-row source. Passes without row 3 do not make
@@ -1206,7 +1224,9 @@ def test_filter_over_infinite_repeat_keeps_reshuffled_partition(tmp_path):
     create_jsonl_index(path)
     with _env_partition(rank=0, world_size=4):
         cuts = CutSet.from_files([path], indexed=True, seed=0)
-        filtered = cuts.repeat(preserve_id=True).filter(_CallBudget(_keep_row_3))
+        filtered = cuts.repeat(preserve_id=True).filter(
+            _CallBudget(_keep_row_3), pass_invariant=True
+        )
         with pytest.warns(UserWarning, match="may change between passes"):
             assert [_row(c) for c in islice(filtered, 3)] == [3, 3, 3]
 

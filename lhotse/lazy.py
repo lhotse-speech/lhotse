@@ -267,18 +267,28 @@ class AlgorithmMixin(LazyMixin, Iterable):
     on Lhotse manifest classes such as CutSet, RecordingSet, etc.
     """
 
-    def filter(self, predicate: Callable[[T], bool]):
+    def filter(self, predicate: Callable[[T], bool], *, pass_invariant: bool = False):
         """
         Return a new manifest containing only the items that satisfy ``predicate``.
         If the manifest is lazy, the filtering will also be applied lazily.
 
         :param predicate: a function that takes a cut as an argument and returns bool.
+        :param pass_invariant: Set to True if each source row will have the same
+            filter outcome on every pass, including the effects of any intervening
+            transforms. This allows an infinite indexed repeat with stable worker
+            membership to stop when a complete pass accepts nothing.
         :return: a filtered manifest.
         """
         cls = type(self)
 
         if self.is_lazy:
-            return cls(LazyFilter(resolve_iterator_source(self), predicate=predicate))
+            return cls(
+                LazyFilter(
+                    resolve_iterator_source(self),
+                    predicate=predicate,
+                    pass_invariant=pass_invariant,
+                )
+            )
 
         return cls.from_items(cut for cut in self if predicate(cut))
 
@@ -1390,7 +1400,7 @@ class LazyFilter(IteratorNode):
     Over an infinite ``repeat()`` of an indexed source, a complete pass that
     accepts no item is reported with a warning. If the repeated source has
     ``has_stable_membership`` (every pass yields the same items), iteration ends
-    there, assuming the predicate and any maps in between are deterministic.
+    there only when the caller declares filter acceptance ``pass_invariant=True``.
     Otherwise iteration continues.
 
     Supports checkpointing via :meth:`state_dict` / :meth:`load_state_dict`
@@ -1399,9 +1409,16 @@ class LazyFilter(IteratorNode):
 
     is_checkpointable = True
 
-    def __init__(self, iterator: Iterable, predicate: Callable[[Any], bool]) -> None:
+    def __init__(
+        self,
+        iterator: Iterable,
+        predicate: Callable[[Any], bool],
+        *,
+        pass_invariant: bool = False,
+    ) -> None:
         self.source = resolve_iterator_source(iterator)
         self.predicate = predicate
+        self.pass_invariant = pass_invariant
         assert callable(
             self.predicate
         ), f"LazyFilter: 'predicate' arg must be callable (got {predicate})."
@@ -1426,7 +1443,7 @@ class LazyFilter(IteratorNode):
 
     @property
     def has_stable_membership(self) -> bool:
-        return _has_stable_membership(self.source)
+        return self.pass_invariant and _has_stable_membership(self.source)
 
     def __getitem__(self, token: Any) -> Any:
         token = normalize_graph_token(token)
@@ -1452,7 +1469,9 @@ class LazyFilter(IteratorNode):
         # passes after it count. If the items may change between passes (e.g. the
         # partition is reshuffled every pass), an empty pass does not mean that
         # later passes are empty too.
-        ends_on_empty_pass = _has_stable_membership(repeat.source)
+        ends_on_empty_pass = self.pass_invariant and _has_stable_membership(
+            repeat.source
+        )
         first_pass = last_accepted_pass = None
         warned = False
         for item in self.source:
@@ -1481,7 +1500,7 @@ class LazyFilter(IteratorNode):
                     return
                 warnings.warn(
                     "LazyFilter: no item in a complete pass over an infinitely "
-                    "repeated source satisfied the predicate. Its items may change "
+                    "repeated source satisfied the predicate. Filter outcomes may change "
                     "between passes, so iteration continues; it never ends if the "
                     "predicate rejects every item."
                 )
