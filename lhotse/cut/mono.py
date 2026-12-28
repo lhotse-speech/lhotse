@@ -309,7 +309,7 @@ class MonoCut(DataCut):
 
         # the sampling rate is arbitrary, ensures there are no float precision errors
         mstart = sups[0].start
-        mend = sups[-1].end
+        mend = max(s.end for s in sups)
         mduration = add_durations(mend, -mstart, sampling_rate=self.sampling_rate)
 
         custom_keys = set(

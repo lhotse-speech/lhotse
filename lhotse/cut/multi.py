@@ -304,7 +304,7 @@ class MultiCut(DataCut):
         text_overlap_warning = False
         for channel, csups in sups_by_channel.items():
             mstart = csups[0].start
-            mend = csups[-1].end
+            mend = max(s.end for s in csups)
             mduration = add_durations(mend, -mstart, sampling_rate=self.sampling_rate)
 
             custom_keys = set(
