@@ -84,6 +84,21 @@ def test_cut_into_windows():
     )
 
 
+@pytest.mark.parametrize("hop", [0.0, -0.4])
+def test_cut_into_windows_rejects_nonpositive_hop(hop):
+    cut = dummy_cut(0, duration=2.0)
+    with pytest.raises(ValueError, match="hop must be positive"):
+        cut.cut_into_windows(duration=0.5, hop=hop)
+    with pytest.raises(ValueError, match="hop must be positive"):
+        list(CutSet.from_cuts([cut]).cut_into_windows(duration=0.5, hop=hop))
+
+
+def test_cut_into_windows_defaults_to_nonoverlapping_windows():
+    cut = dummy_cut(0, duration=2.0)
+    windows = CutSet.from_cuts([cut]).cut_into_windows(duration=0.5)
+    assert [window.start - cut.start for window in windows] == [0.0, 0.5, 1.0, 1.5]
+
+
 def test_cut_into_windows_parallel():
     cuts0 = CutSet.from_json(
         "test/fixtures/ljspeech/cuts.json"
