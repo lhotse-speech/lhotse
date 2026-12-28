@@ -139,7 +139,8 @@ def _word_tokenize(text: str, language: Optional[str] = None) -> List[str]:
 
         import kss
 
-        return kss.split_morphemes(text, return_pos=False)
+        # kss>=6 removed `return_pos`; all versions return (morpheme, tag) pairs.
+        return [morpheme for morpheme, _ in kss.split_morphemes(text)]
 
     elif language == "th":
         if not is_module_available("attacut"):
