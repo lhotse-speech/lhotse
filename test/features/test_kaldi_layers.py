@@ -14,6 +14,7 @@ from lhotse.features.kaldi import (
 from lhotse.features.kaldi.layers import (
     _get_strided_batch,
     _get_strided_batch_streaming,
+    create_frame_window,
 )
 from lhotse.testing.random import deterministic_rng
 
@@ -228,3 +229,19 @@ def test_wav2logfilterbank_streaming(deterministic_rng, layer_type, feat_dim):
     assert y.shape == y_online.shape
 
     torch.testing.assert_allclose(y_online, y)
+
+
+@pytest.mark.parametrize("window_size", [5, 200, 400])
+def test_blackman_window_matches_kaldi(window_size):
+    # Kaldi evaluates every window at 2 * pi * n / (N - 1), n = 0, ..., N - 1.
+    n = torch.arange(window_size, dtype=torch.float64)
+    a = 2 * math.pi / (window_size - 1)
+    expected = 0.42 - 0.5 * torch.cos(a * n) + 0.08 * torch.cos(2 * a * n)
+
+    window = create_frame_window(window_size, window_type="blackman")
+
+    assert window.shape == (window_size,)
+    assert window.dtype == torch.float32
+    torch.testing.assert_close(window, expected.float(), rtol=0, atol=1e-6)
+    # Like the other window types, it is symmetric.
+    torch.testing.assert_close(window, window.flip(0), rtol=0, atol=1e-6)
