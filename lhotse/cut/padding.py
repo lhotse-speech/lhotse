@@ -7,6 +7,7 @@ import torch
 
 from lhotse.audio import Recording
 from lhotse.audio.utils import VideoInfo
+from lhotse.augmentation.compress import Codec
 from lhotse.cut.base import Cut
 from lhotse.features import FeatureExtractor
 from lhotse.supervision import SupervisionSegment
@@ -409,6 +410,43 @@ class PaddingCut(Cut):
         """
 
         return fastcopy(self, id=f"{self.id}_rvb" if affix_id else self.id)
+
+    def clip_amplitude(
+        self,
+        hard: bool = False,
+        gain_db: float = 0.0,
+        normalize: bool = True,
+        oversampling: Optional[int] = 2,
+        affix_id: bool = True,
+    ) -> "PaddingCut":
+        """
+        Return a new ``PaddingCut`` that will "mimic" the effect of clipping on silence.
+
+        :param hard: Unused, silence is not affected by clipping.
+        :param gain_db: Only used to affix the cut ID.
+        :param normalize: Unused, silence is not affected by normalization.
+        :param oversampling: Unused, silence is not affected by clipping.
+        :param affix_id: When true, we will modify the ``PaddingCut.id`` field
+            by affixing it with "_cl{gain_db}".
+        :return: a modified copy of the current ``PaddingCut``.
+        """
+        return fastcopy(self, id=f"{self.id}_cl{gain_db}" if affix_id else self.id)
+
+    def compress(
+        self,
+        codec: Codec = "opus",
+        compression_level: float = 0.99,
+        compress_custom_fields: bool = False,
+    ) -> "PaddingCut":
+        """
+        Return a copy of this ``PaddingCut``. Silence is not affected by lossy encoding.
+
+        :param codec: Unused, kept for compatibility with other cut types.
+        :param compression_level: Unused, kept for compatibility with other cut types.
+        :param compress_custom_fields: Unused, a ``PaddingCut`` has no recordings.
+        :return: a copy of the current ``PaddingCut``.
+        """
+        return fastcopy(self)
 
     def normalize_loudness(
         self, target: float, affix_id: bool = False, **kwargs

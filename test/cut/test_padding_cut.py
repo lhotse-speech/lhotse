@@ -577,3 +577,40 @@ def test_pad_both_mixed_cut(mixed_libri_cut, libri_cut):
     c = cut.tracks[3].cut
     assert isinstance(c, PaddingCut)
     assert c.duration == 6.98
+
+
+@pytest.mark.parametrize("affix_id", [True, False])
+def test_clip_amplitude_on_padded_cut(affix_id):
+    recording = Recording(
+        id="rec",
+        sources=[AudioSource(type="file", channels=[0], source="rec.wav")],
+        sampling_rate=16000,
+        num_samples=16000,
+        duration=1.0,
+    )
+    cut = MonoCut(id="cut", start=0.0, duration=1.0, channel=0, recording=recording)
+
+    padded = cut.pad(duration=2.0).clip_amplitude(gain_db=3.0, affix_id=affix_id)
+
+    assert padded.duration == 2.0
+    assert padded.num_samples == 32000
+    padding = padded.tracks[1].cut
+    assert isinstance(padding, PaddingCut)
+    assert padding.id.endswith("_cl3.0") is affix_id
+
+
+def test_compress_on_padded_cut():
+    recording = Recording(
+        id="rec",
+        sources=[AudioSource(type="file", channels=[0], source="rec.wav")],
+        sampling_rate=16000,
+        num_samples=16000,
+        duration=1.0,
+    )
+    cut = MonoCut(id="cut", start=0.0, duration=1.0, channel=0, recording=recording)
+
+    padded = cut.pad(duration=2.0).compress("opus")
+
+    assert padded.duration == 2.0
+    assert padded.num_samples == 32000
+    assert isinstance(padded.tracks[1].cut, PaddingCut)
