@@ -505,6 +505,40 @@ class TestIndexedSamplerStateCapture:
                 break
         assert restored == expected[1:]
 
+    def test_dynamic_bucketing_restores_mixer_subclass_ids(self, tmp_path):
+        from lhotse.cut.set import LazyCutMixer
+
+        class TaggedMixer(LazyCutMixer):
+            def __iter__(self):
+                for cut in super().__iter__():
+                    cut.id += "-tag"
+                    yield cut
+
+            def __getitem__(self, token):
+                cut = super().__getitem__(token)
+                cut.id += "-tag"
+                return cut
+
+        path = tmp_path / "cuts.jsonl"
+        DummyManifest(CutSet, begin_id=0, end_id=20).to_jsonl(path)
+
+        def sampler():
+            speech = CutSet.from_file(path, indexed=True)
+            noise = CutSet.from_file(path, indexed=True)
+            mixed = CutSet(TaggedMixer(speech, noise, preserve_id="left"))
+            return DynamicBucketingSampler(
+                mixed, max_cuts=2, num_buckets=2, buffer_size=8, seed=0
+            )
+
+        original = sampler()
+        batches = iter(original)
+        next(batches)
+        saved = deepcopy(original.state_dict())
+        expected = [cut.id for cut in next(batches)]
+        restored = sampler()
+        restored.load_state_dict(saved)
+        assert [cut.id for cut in next(iter(restored))] == expected
+
     def test_dynamic_bucketing_indexed_restore_restore_preserves_diagnostics(
         self, tmp_path
     ):

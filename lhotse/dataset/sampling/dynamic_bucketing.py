@@ -687,8 +687,8 @@ class DynamicBucketer:
     @staticmethod
     def _restore_lookup(source: Any) -> Callable[[Any], Cut]:
         """Choose the token lookup for a source validated for the current restore."""
-        if isinstance(source, LazyCutMixer):
-            # ``__getitem__`` would walk the whole source graph again for every token.
+        if type(source) is LazyCutMixer:
+            # Only bypass the built-in lookup. Subclasses may override __getitem__.
             return source._restore_from_token
         return source.__getitem__
 
