@@ -465,6 +465,19 @@ class MultiCut(DataCut):
         if not mono_downmix:
             return mono_cuts
 
+        # A supervision that spans several channels must appear only once in the
+        # downmix, so each one goes to the track of its first channel.
+        pending = list(self.supervisions)
+        for cut in mono_cuts:
+            cut.supervisions = [
+                fastcopy(s, channel=cut.channel)
+                for s in pending
+                if is_equal_or_contains(s.channel, cut.channel)
+            ]
+            pending = [
+                s for s in pending if not is_equal_or_contains(s.channel, cut.channel)
+            ]
+
         # Downmix the mono cuts into a single MixedCut.
         mixed_cut = MixedCut(
             id=self.id,
