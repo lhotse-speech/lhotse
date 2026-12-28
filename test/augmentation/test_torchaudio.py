@@ -1,4 +1,5 @@
 import math
+from copy import deepcopy
 
 import numpy as np
 import pytest
@@ -9,7 +10,7 @@ from numpy.testing import assert_array_almost_equal
 
 torchaudio = pytest.importorskip("torchaudio", minversion="0.6")
 
-from lhotse import MonoCut, Recording, Seconds
+from lhotse import CutSet, MonoCut, Recording, Seconds
 from lhotse.augmentation import (
     AudioTransform,
     Narrowband,
@@ -20,6 +21,7 @@ from lhotse.augmentation import (
     Volume,
 )
 from lhotse.augmentation.utils import FastRandomRIRGenerator
+from lhotse.testing.dummies import dummy_cut, dummy_recording
 from lhotse.testing.random import deterministic_rng
 
 SAMPLING_RATE = 16000
@@ -275,3 +277,42 @@ def test_narrowband(mono_audio):
     )
     nb = narrowband(mono_audio, SAMPLING_RATE)
     assert nb.shape == mono_audio.shape
+
+
+@pytest.mark.parametrize("affix_id", [True, False])
+@pytest.mark.parametrize(
+    ["restore_orig_sr", "sampling_rate"], [(True, SAMPLING_RATE), (False, 8000)]
+)
+def test_cut_set_narrowband_mixed_cut(restore_orig_sr, sampling_rate, affix_id):
+    speech = dummy_cut(0, recording=dummy_recording(0, with_data=True))
+    noise = dummy_cut(
+        1, duration=0.5, recording=dummy_recording(1, duration=0.5, with_data=True)
+    )
+    # Padding on the left makes PaddingCut the first track.
+    mixed = speech.mix(noise, offset_other_by=0.25, snr=10).pad(
+        duration=1.5, direction="left"
+    )
+    mixed.transforms = [Volume(factor=0.5)]
+    original = deepcopy(mixed)
+
+    (cut,) = CutSet.from_cuts([mixed]).narrowband(
+        codec="mulaw", restore_orig_sr=restore_orig_sr, affix_id=affix_id
+    )
+
+    suffix = "_nb_mulaw" if affix_id else ""
+    assert cut.id == mixed.id + suffix
+    assert [t.cut.id for t in cut.tracks] == [t.cut.id + suffix for t in mixed.tracks]
+    assert [t.cut.sampling_rate for t in cut.tracks] == [sampling_rate] * 3
+    assert [(t.offset, t.snr) for t in cut.tracks] == [
+        (t.offset, t.snr) for t in mixed.tracks
+    ]
+    assert cut.transforms == [Volume(factor=0.5)]
+    assert not any(t.cut.has_features for t in cut.tracks)
+    assert cut.duration == 1.5
+    assert cut.num_samples == 1.5 * sampling_rate
+    audio = cut.load_audio()
+    assert audio.shape == (1, cut.num_samples)
+    assert audio.dtype == np.float32
+    # The input keeps its features and is otherwise unchanged.
+    assert all(t.cut.has_features for t in mixed.tracks)
+    assert mixed == original

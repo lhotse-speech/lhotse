@@ -966,7 +966,6 @@ class DataCut(Cut, CustomFieldMixin, metaclass=ABCMeta):
                 "The feature manifest will be detached, as we do not support feature-domain "
                 "volume perturbation."
             )
-            self.features = None
         # Actual audio perturbation.
         recording_nb = self.recording.narrowband(
             codec=codec, restore_orig_sr=restore_orig_sr, affix_id=affix_id
@@ -980,6 +979,7 @@ class DataCut(Cut, CustomFieldMixin, metaclass=ABCMeta):
             self,
             id=f"{self.id}_nb_{codec}" if affix_id else self.id,
             recording=recording_nb,
+            features=None,
             supervisions=supervisions_nb,
         )
 

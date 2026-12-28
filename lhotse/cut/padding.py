@@ -385,6 +385,22 @@ class PaddingCut(Cut):
 
         return fastcopy(self, id=f"{self.id}_vp{factor}" if affix_id else self.id)
 
+    def narrowband(
+        self, codec: str, restore_orig_sr: bool = True, affix_id: bool = True
+    ) -> "PaddingCut":
+        """
+        Return a new ``PaddingCut`` that will "mimic" the effect of narrowband
+        on ``sampling_rate`` and ``num_samples``.
+
+        :param codec: Codec name.
+        :param restore_orig_sr: Restore original sampling rate.
+        :param affix_id: When true, we will modify the ``PaddingCut.id`` field
+            by affixing it with "_nb_{codec}".
+        :return: a modified copy of the current ``PaddingCut``.
+        """
+        cut = self.drop_features() if restore_orig_sr else self.resample(8000)
+        return fastcopy(cut, id=f"{self.id}_nb_{codec}" if affix_id else self.id)
+
     def reverb_rir(
         self,
         rir_recording: Optional["Recording"] = None,
