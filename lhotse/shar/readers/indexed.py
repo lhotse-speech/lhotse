@@ -411,6 +411,11 @@ class LazyIndexedSharIterator(IteratorNode):
     def has_constant_time_access(self) -> bool:
         return True
 
+    @property
+    def has_stable_membership(self) -> bool:
+        """Every pass yields the same cuts: the stride or the seeded permutation is fixed."""
+        return True
+
     def __len__(self) -> int:
         return self._total_len
 
