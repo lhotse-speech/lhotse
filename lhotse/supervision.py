@@ -651,8 +651,6 @@ class SupervisionSet(Serializable, AlgorithmMixin):
         :return: A new SupervisionSet with AlignmentItem objects added to the segments.
         """
         ctm_words = []
-        # Sometimes the channels may not be integers, so we map them here.
-        channel_to_int = {}
         with open(ctm_file) as f:
             f = tqdm(f, desc="Reading words from CTM file") if verbose else f
             for line in f:
@@ -660,13 +658,27 @@ class SupervisionSet(Serializable, AlgorithmMixin):
                 ctm_words.append(
                     (
                         reco_id,
-                        int(channel),
+                        channel,
                         float(start),
                         float(duration),
                         symbol,
                         float(score[0]) if score else None,
                     )
                 )
+        # NIST/sclite CTMs often label channels "A"/"B" instead of "1"/"2".
+        # Assumption: letter labels follow the channel order, so the sorted labels
+        # map to 0, 1, ... ("A" is channel 0, "B" is channel 1), whichever channel
+        # speaks first; numeric labels are used as they are.
+        channel_to_int = {
+            label: idx
+            for idx, label in enumerate(
+                sorted({w[1] for w in ctm_words if not w[1].isdigit()})
+            )
+        }
+        ctm_words = [
+            (w[0], int(w[1]) if w[1].isdigit() else channel_to_int[w[1]], *w[2:])
+            for w in ctm_words
+        ]
         ctm_words = sorted(ctm_words, key=lambda x: (x[0], x[2]))
         reco_to_ctm = defaultdict(
             list, {k: list(v) for k, v in groupby(ctm_words, key=lambda x: x[0])}
