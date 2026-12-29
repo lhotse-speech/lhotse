@@ -269,3 +269,46 @@ class TestMasksWithSupervisions:
         ]
         assert (mask[ones] == 1).all()
         assert (mask[zeros] == 0).all()
+
+
+@pytest.mark.parametrize("append", [False, True])
+@pytest.mark.parametrize("kind", ["audio", "feature"])
+@pytest.mark.parametrize("by_speaker", [False, True])
+def test_alignment_mask_uses_cut_time(append, kind, by_speaker):
+    # Alignment items use recording time, supervision starts use cut time.
+    words = [
+        AlignmentItem("before", 1.0, 0.1),
+        AlignmentItem("left", 2.9, 0.2),
+        AlignmentItem("middle", 3.4, 0.2),
+        AlignmentItem("right", 3.9, 0.2),
+        AlignmentItem("after", 4.3, 0.2),
+    ]
+    supervision = SupervisionSegment(
+        "sup", "rec", start=-2.0, duration=3.5, speaker="A", alignment={"word": words}
+    )
+    cut = MonoCut(
+        "cut",
+        start=3.0,
+        duration=1.0,
+        channel=0,
+        recording=Mock(sampling_rate=16000),
+        features=Mock(sampling_rate=16000, frame_shift=0.01),
+        supervisions=[supervision],
+    )
+    if append:
+        cut = cut.append(cut)
+
+    prefix = "speakers" if by_speaker else "supervisions"
+    mask = getattr(cut, f"{prefix}_{kind}_mask")(use_alignment_if_exists="word")
+    n = 16000 if kind == "audio" else 100
+    expected = np.zeros(n, dtype=np.float64 if by_speaker else np.float32)
+    expected[: n // 10] = 1
+    expected[4 * n // 10 : 6 * n // 10] = 1
+    expected[9 * n // 10 :] = 1
+    if append:
+        expected = np.tile(expected, 2)
+    if by_speaker:
+        expected = expected[None, :]
+    np.testing.assert_array_equal(mask, expected)
+    assert mask.dtype == expected.dtype
+    assert words[2].start == 3.4
