@@ -5,20 +5,25 @@ we try to leverage 'duration' attribute which is shared by all tested types of i
 """
 
 import random
+import warnings
 from concurrent.futures import ProcessPoolExecutor
+from itertools import islice
 from pathlib import Path
 
 import pytest
 
 import lhotse.lazy
 from lhotse import CutSet, FeatureSet, RecordingSet, SupervisionSet, combine
+from lhotse.cut.set import LazyCutMixer
 from lhotse.cut.text import TextExample
 from lhotse.lazy import (
+    LazyFilter,
     LazyIteratorChain,
     LazyIteratorMultiplexer,
     LazyJsonlIterator,
     LazyRepeater,
     LazyTxtIterator,
+    get_graph_origin,
 )
 from lhotse.testing.dummies import DummyManifest, as_lazy, dummy_cut
 from lhotse.testing.fixtures import with_dill_enabled
@@ -198,6 +203,76 @@ def test_cut_set_repeat_raises_when_source_is_a_generator():
         list(cuts.repeat(times=3))
 
 
+def _cut_number(cut):
+    return int(cut.id.split("-")[-1])
+
+
+def _two_filters_over_one_repeat(data, times):
+    # Both filters iterate the same repeater object, each with its own iterator.
+    repeat = LazyRepeater(data, times=times, preserve_id=True)
+    return LazyIteratorMultiplexer(
+        LazyFilter(repeat, lambda c: _cut_number(c) == 0),
+        LazyFilter(repeat, lambda c: _cut_number(c) % 2 == 1),
+        seed=0,
+    )
+
+
+@pytest.mark.parametrize("indexed", [False, True])
+def test_filters_sharing_an_infinite_repeat_keep_both_branches(tmp_path, indexed):
+    path = tmp_path / "cuts.jsonl"
+    DummyManifest(CutSet, begin_id=0, end_id=10).to_jsonl(path)
+    data = CutSet.from_file(path, indexed=indexed)
+    # A finite repeat has no dead-source guard and reads the same as an
+    # infinite one for the passes it has.
+    expected = [c.id for c in islice(_two_filters_over_one_repeat(data, 1000), 200)]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        actual = [c.id for c in islice(_two_filters_over_one_repeat(data, None), 200)]
+    assert actual == expected
+
+
+@pytest.mark.parametrize("eager_copy_of_indexed", [False, True])
+def test_random_filter_over_infinite_repeat_of_non_indexed_source_keeps_repeating(
+    tmp_path, eager_copy_of_indexed
+):
+    if eager_copy_of_indexed:
+        # Not indexed, but its items keep the graph origin of the indexed source.
+        path = tmp_path / "cuts.jsonl"
+        DummyManifest(CutSet, begin_id=0, end_id=3).to_jsonl(path)
+        data = CutSet.from_file(path, indexed=True).to_eager()
+    else:
+        data = [1, 2, 3]
+
+    def keep_randomly(x):
+        return rng.random() < 0.2
+
+    def key(x):
+        return getattr(x, "id", x)
+
+    rng = random.Random(0)
+    finite = LazyFilter(LazyRepeater(data, times=10**6), keep_randomly)
+    expected = [key(x) for x in islice(finite, 1000)]
+    rng = random.Random(0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        infinite = LazyFilter(LazyRepeater(data), keep_randomly)
+        actual = [key(x) for x in islice(infinite, 1000)]
+    assert len(actual) == 1000
+    assert actual == expected
+
+
+def test_filter_over_finite_repeat_is_unchanged():
+    # Not an infinite repeat: every pass is read.
+    seen = []
+
+    def reject_and_record(x):
+        seen.append(x)
+        return False
+
+    assert list(LazyFilter(LazyRepeater([1, 2], times=3), reject_and_record)) == []
+    assert seen == [1, 2] * 3
+
+
 @pytest.mark.parametrize(
     "manifest_type", [RecordingSet, SupervisionSet, FeatureSet, CutSet]
 )
@@ -362,3 +437,93 @@ def test_iteration_checks_constant_time_access_once_per_pass(make_node, monkeypa
 
     assert len(list(node)) == 100
     assert len(calls) == 1
+
+
+@pytest.fixture
+def count_constant_time_access_checks(monkeypatch):
+    # ``has_constant_time_access`` walks the whole source graph, so checking it per
+    # item makes the cost of every item grow with the graph size.
+    calls = []
+    prop = LazyCutMixer.has_constant_time_access
+    monkeypatch.setattr(
+        LazyCutMixer,
+        "has_constant_time_access",
+        property(lambda self: calls.append(1) or prop.fget(self)),
+    )
+    return calls
+
+
+def indexed_mix(tmp_path: Path):
+    DummyManifest(CutSet, begin_id=0, end_id=40).to_jsonl(tmp_path / "speech.jsonl")
+    DummyManifest(CutSet, begin_id=100, end_id=110).to_jsonl(tmp_path / "noise.jsonl")
+    speech = CutSet.from_file(tmp_path / "speech.jsonl", indexed=True)
+    noise = CutSet.from_file(tmp_path / "noise.jsonl", indexed=True)
+    return speech.mix(noise, snr=(10, 20), seed=0, preserve_id="left")
+
+
+def test_cut_set_mixing_checks_constant_time_access_once_per_pass(
+    tmp_path, count_constant_time_access_checks
+):
+    mixed = indexed_mix(tmp_path)
+
+    assert len(list(mixed)) == 40
+    assert len(count_constant_time_access_checks) == 1
+
+
+def test_cut_set_mixing_getitem_rejects_non_indexed_source(tmp_path):
+    speech = DummyManifest(CutSet, begin_id=0, end_id=4)
+    speech.to_jsonl(tmp_path / "speech.jsonl")
+    DummyManifest(CutSet, begin_id=100, end_id=102).to_jsonl(tmp_path / "noise.jsonl")
+    noise = CutSet.from_file(tmp_path / "noise.jsonl", indexed=True)
+    mixed = CutSet.from_file(tmp_path / "speech.jsonl").mix(noise, seed=0)
+
+    for _ in range(2):
+        with pytest.raises(TypeError, match="constant-time indexed access"):
+            mixed.data[0]
+
+
+def test_cut_set_mixing_checks_noise_access_once_per_pass(tmp_path, monkeypatch):
+    calls = []
+    noise_is_indexed = LazyCutMixer._noise_is_indexed
+    monkeypatch.setattr(
+        LazyCutMixer,
+        "_noise_is_indexed",
+        lambda self: calls.append(1) or noise_is_indexed(self),
+    )
+    mixed = indexed_mix(tmp_path)
+
+    assert len(list(mixed)) == 40
+    # Once in has_constant_time_access and once for the pass, not per noise draw.
+    assert len(calls) == 2
+
+
+def test_cut_set_mixing_getitem_rejects_random_seed_set_later(tmp_path):
+    mixed = indexed_mix(tmp_path)
+    token = get_graph_origin(next(iter(mixed)))
+    mixed.data[token]
+
+    mixed.data.seed = random.Random(0)
+
+    with pytest.raises(TypeError, match="constant-time indexed access"):
+        mixed.data[token]
+
+
+def test_cut_set_mixing_getitem_ignores_streaming_noise_iterator(tmp_path):
+    DummyManifest(CutSet, begin_id=0, end_id=40).to_jsonl(tmp_path / "speech.jsonl")
+    DummyManifest(CutSet, begin_id=100, end_id=110).to_jsonl(tmp_path / "noise.jsonl")
+
+    def build(inner_seed):
+        speech = CutSet.from_file(tmp_path / "speech.jsonl", indexed=True)
+        noise = CutSet.from_file(tmp_path / "noise.jsonl", indexed=True)
+        # A random.Random seed disables constant-time access of the nested mixer,
+        # so the outer mixer streams its noise until the seed is replaced.
+        nested_noise = noise.mix(noise, seed=inner_seed, preserve_id="left")
+        return speech.mix(nested_noise, snr=(10, 20), seed=0, preserve_id="left")
+
+    mixed = build(inner_seed=random.Random(1))
+    next(iter(mixed))
+    mixed.data.mix_in_cuts.data.seed = 3
+    expected = build(inner_seed=3).data[0].to_dict()
+
+    assert mixed.data.has_constant_time_access
+    assert [mixed.data[0].to_dict() for _ in range(5)] == [expected] * 5

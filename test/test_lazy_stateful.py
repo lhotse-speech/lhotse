@@ -821,6 +821,25 @@ class TestLazyFlattenerStateful:
         )
         assert flat.is_checkpointable
 
+    def test_iteration_checks_checkpointability_once_per_pass(self, monkeypatch):
+        # ``is_checkpointable`` walks the whole source graph; checking it per
+        # outer collection makes iteration cost grow with the graph size.
+        calls = []
+        is_checkpointable = LazyFlattener.is_checkpointable
+        monkeypatch.setattr(
+            LazyFlattener,
+            "is_checkpointable",
+            property(lambda self: calls.append(1) or is_checkpointable.fget(self)),
+        )
+        collections = [
+            _ToyCollection([_ToyItem(f"{i}-{j}", j) for j in range(2)])
+            for i in range(10)
+        ]
+        flat = LazyFlattener(_IndexedGraphIterator(collections))
+
+        assert len(list(flat)) == 20
+        assert len(calls) == 1
+
     def test_restore_yields_remaining_items_for_indexed_outer_source(self):
         collections = [
             _ToyCollection([_ToyItem("a0", 0), _ToyItem("a1", 1), _ToyItem("a2", 2)]),
