@@ -3418,28 +3418,10 @@ def compute_supervisions_frame_mask(
             sampling_rate=cut.sampling_rate,
         )
     mask = np.zeros(num_frames, dtype=np.float32)
-    for supervision in cut.supervisions:
-        if (
-            use_alignment_if_exists
-            and supervision.alignment
-            and use_alignment_if_exists in supervision.alignment
-        ):
-            for ali in supervision.alignment[use_alignment_if_exists]:
-                st = round(ali.start / frame_shift) if ali.start > 0 else 0
-                et = (
-                    round(ali.end / frame_shift)
-                    if ali.end < cut.duration
-                    else num_frames
-                )
-                mask[st:et] = 1.0
-        else:
-            st = round(supervision.start / frame_shift) if supervision.start > 0 else 0
-            et = (
-                round(supervision.end / frame_shift)
-                if supervision.end < cut.duration
-                else num_frames
-            )
-            mask[st:et] = 1.0
+    for _, start, end in cut._mask_spans(use_alignment_if_exists):
+        st = round(start / frame_shift) if start > 0 else 0
+        et = round(end / frame_shift) if end < cut.duration else num_frames
+        mask[st:et] = 1.0
     return mask
 
 

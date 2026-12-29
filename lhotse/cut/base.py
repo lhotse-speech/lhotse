@@ -1,6 +1,6 @@
 import math
 from pathlib import Path
-from typing import Callable, Dict, List, Literal, Optional, Set, Tuple
+from typing import Callable, Dict, Iterable, List, Literal, Optional, Set, Tuple
 
 import numpy as np
 import torch
@@ -1010,6 +1010,26 @@ class Cut:
             features=self.features if self.has_features else None,
         )
 
+    def _mask_spans(
+        self, alignment: Optional[str]
+    ) -> Iterable[Tuple[Optional[str], Seconds, Seconds]]:
+        """Yield speaker activity in cut time, clipping at the cut boundaries."""
+        for supervision in self.supervisions:
+            if (
+                alignment
+                and supervision.alignment
+                and alignment in supervision.alignment
+            ):
+                # Alignments are in recording time, unlike supervision starts.
+                for item in supervision.alignment[alignment]:
+                    local = item.with_offset(-self.start) if self.start else item
+                    start = max(0.0, local.start)
+                    end = min(self.duration, local.end)
+                    if start < end:
+                        yield supervision.speaker, start, end
+            else:
+                yield supervision.speaker, supervision.start, supervision.end
+
     def speakers_feature_mask(
         self,
         min_speaker_dim: Optional[int] = None,
@@ -1045,33 +1065,14 @@ class Cut:
         if min_speaker_dim is not None:
             num_speakers = min(min_speaker_dim, num_speakers)
         mask = np.zeros((num_speakers, self.num_frames))
-        for supervision in self.supervisions:
-            speaker_idx = speaker_to_idx_map[supervision.speaker]
-            if (
-                use_alignment_if_exists
-                and supervision.alignment
-                and use_alignment_if_exists in supervision.alignment
-            ):
-                for ali in supervision.alignment[use_alignment_if_exists]:
-                    st = round(ali.start / self.frame_shift) if ali.start > 0 else 0
-                    et = (
-                        round(ali.end / self.frame_shift)
-                        if ali.end < self.duration
-                        else self.num_frames
-                    )
-                    mask[speaker_idx, st:et] = 1
-            else:
-                st = (
-                    round(supervision.start / self.frame_shift)
-                    if supervision.start > 0
-                    else 0
-                )
-                et = (
-                    round(supervision.end / self.frame_shift)
-                    if supervision.end < self.duration
-                    else self.num_frames
-                )
-                mask[speaker_idx, st:et] = 1
+        for speaker, start, end in self._mask_spans(use_alignment_if_exists):
+            st = round(start / self.frame_shift) if start > 0 else 0
+            et = (
+                round(end / self.frame_shift)
+                if end < self.duration
+                else self.num_frames
+            )
+            mask[speaker_to_idx_map[speaker], st:et] = 1
         return mask
 
     def speakers_audio_mask(
@@ -1109,37 +1110,14 @@ class Cut:
         if min_speaker_dim is not None:
             num_speakers = min(min_speaker_dim, num_speakers)
         mask = np.zeros((num_speakers, self.num_samples))
-        for supervision in self.supervisions:
-            speaker_idx = speaker_to_idx_map[supervision.speaker]
-            if (
-                use_alignment_if_exists
-                and supervision.alignment
-                and use_alignment_if_exists in supervision.alignment
-            ):
-                for ali in supervision.alignment[use_alignment_if_exists]:
-                    st = (
-                        compute_num_samples(ali.start, self.sampling_rate)
-                        if ali.start > 0
-                        else 0
-                    )
-                    et = (
-                        compute_num_samples(ali.end, self.sampling_rate)
-                        if ali.end < self.duration
-                        else compute_num_samples(self.duration, self.sampling_rate)
-                    )
-                    mask[speaker_idx, st:et] = 1
-            else:
-                st = (
-                    compute_num_samples(supervision.start, self.sampling_rate)
-                    if supervision.start > 0
-                    else 0
-                )
-                et = (
-                    compute_num_samples(supervision.end, self.sampling_rate)
-                    if supervision.end < self.duration
-                    else compute_num_samples(self.duration, self.sampling_rate)
-                )
-                mask[speaker_idx, st:et] = 1
+        for speaker, start, end in self._mask_spans(use_alignment_if_exists):
+            st = compute_num_samples(start, self.sampling_rate) if start > 0 else 0
+            et = (
+                compute_num_samples(end, self.sampling_rate)
+                if end < self.duration
+                else self.num_samples
+            )
+            mask[speaker_to_idx_map[speaker], st:et] = 1
         return mask
 
     def supervisions_feature_mask(
@@ -1173,32 +1151,14 @@ class Cut:
             f"Can't compute supervisions audio mask for cut with ID: {self.id}."
         )
         mask = np.zeros(self.num_samples, dtype=np.float32)
-        for supervision in self.supervisions:
-            if (
-                use_alignment_if_exists
-                and supervision.alignment
-                and use_alignment_if_exists in supervision.alignment
-            ):
-                for ali in supervision.alignment[use_alignment_if_exists]:
-                    st = round(ali.start * self.sampling_rate) if ali.start > 0 else 0
-                    et = (
-                        round(ali.end * self.sampling_rate)
-                        if ali.end < self.duration
-                        else round(self.duration * self.sampling_rate)
-                    )
-                    mask[st:et] = 1.0
-            else:
-                st = (
-                    round(supervision.start * self.sampling_rate)
-                    if supervision.start > 0
-                    else 0
-                )
-                et = (
-                    round(supervision.end * self.sampling_rate)
-                    if supervision.end < self.duration
-                    else round(self.duration * self.sampling_rate)
-                )
-                mask[st:et] = 1.0
+        for _, start, end in self._mask_spans(use_alignment_if_exists):
+            st = round(start * self.sampling_rate) if start > 0 else 0
+            et = (
+                round(end * self.sampling_rate)
+                if end < self.duration
+                else self.num_samples
+            )
+            mask[st:et] = 1.0
         return mask
 
     def with_id(self, id_: str) -> "Cut":

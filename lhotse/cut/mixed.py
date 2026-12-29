@@ -149,6 +149,16 @@ class MixedCut(Cut):
     tracks: List[MixTrack]
     transforms: Optional[List[AudioTransform]] = None
 
+    def _mask_spans(
+        self, alignment: Optional[str]
+    ) -> Iterable[Tuple[Optional[str], Seconds, Seconds]]:
+        # Convert each track to local time before applying its mix offset.
+        for track in _get_audible_tracks(self):
+            for speaker, start, end in track.cut._mask_spans(alignment):
+                yield speaker, round(start + track.offset, 8), round(
+                    end + track.offset, 8
+                )
+
     @property
     def supervisions(self) -> List[SupervisionSegment]:
         """
