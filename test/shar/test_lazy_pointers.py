@@ -903,7 +903,7 @@ def test_s3_pointer_uses_range_reader_with_active_aistore_backend(
     assert opened == ["s3://bucket/audio.tar"]
 
 
-def test_non_ais_url_pointer_retains_open_best_backend(tmp_path, monkeypatch):
+def test_non_ais_url_pointer_retains_smart_open_backend(tmp_path, monkeypatch):
     from lhotse.serialization import SmartOpenIOBackend, io_backend
     from lhotse.shar import lazy_pointer
 
@@ -922,12 +922,12 @@ def test_non_ais_url_pointer_retains_open_best_backend(tmp_path, monkeypatch):
     )
     opened = []
 
-    def fake_open_best(path, mode):
+    def fake_open(path, mode, **kwargs):
         opened.append((path, mode))
         return BytesIO(tar_path.read_bytes())
 
     close_all()
-    monkeypatch.setattr(lazy_pointer, "open_best", fake_open_best)
+    monkeypatch.setattr("lhotse.utils.SmartOpen.smart_open", fake_open)
     monkeypatch.setattr(
         "lhotse.ais.AISRangeReader",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(

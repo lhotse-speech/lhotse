@@ -54,6 +54,7 @@ from lhotse.serialization import (
     deserialize_item,
     extension_contains,
     open_best,
+    open_seekable,
 )
 from lhotse.utils import Pathlike, is_valid_url
 
@@ -774,41 +775,10 @@ class LazyShuffledRange:
 
 
 def _open_for_indexed_read(path: Pathlike):
-    """Open a seekable binary stream while respecting the selected I/O backend."""
-    if is_valid_url(str(path)):
-        from lhotse.serialization import (
-            AIStoreIOBackend,
-            CompositeIOBackend,
-            SmartOpenIOBackend,
-            get_current_io_backend,
-        )
-
-        uri = str(path)
-        backend = get_current_io_backend()
-        if not uri.startswith("ais://") and isinstance(backend, CompositeIOBackend):
-            backend = backend.backend_for(uri)
-        if uri.startswith("ais://") or isinstance(backend, AIStoreIOBackend):
-            from lhotse.ais import AISRangeReader
-
-            return AISRangeReader(uri)
-        if uri.startswith("s3://") and type(backend) is SmartOpenIOBackend:
-            from lhotse.utils import SmartOpen
-
-            if SmartOpen.smart_open is None:
-                SmartOpen.setup()
-            params = dict(SmartOpen.transport_params or {})
-            params.setdefault("defer_seek", True)
-            params.setdefault("buffer_size", 64 * 1024)
-            params.setdefault("range_chunk_size", 128 * 1024)
-            return SmartOpen.open(
-                uri, "rb", transport_params=params, compression="disable"
-            )
-        return backend.open(uri, "rb")
-    if _is_gzip_jsonl(path):
-        # open_best() transparently decompresses .gz; indexed_gzip needs the
-        # compressed bytes and performs its own seeking/decompression.
+    # Local open_best() decompresses gzip. indexed_gzip needs the raw bytes.
+    if _is_gzip_jsonl(path) and not is_valid_url(str(path)):
         return open(path, "rb")
-    return open_best(path, "rb")
+    return open_seekable(path)
 
 
 # ---------------------------------------------------------------------------

@@ -39,12 +39,7 @@ from urllib.parse import quote_from_bytes, unquote_to_bytes
 
 from lhotse.audio.source import resolve_s3_to_local_mirror
 from lhotse.audio.utils import AudioLoadingError
-from lhotse.serialization import (
-    AIStoreIOBackend,
-    CompositeIOBackend,
-    get_current_io_backend,
-    open_best,
-)
+from lhotse.serialization import open_best, open_seekable
 from lhotse.utils import Pathlike, is_valid_url
 
 _POINTER_RE = re.compile(
@@ -278,10 +273,8 @@ def _acquire_handle(tar_path: str) -> Tuple[str, _HandleEntry]:
 
 
 def _open_seekable(path: str) -> BinaryIO:
-    if path.startswith("ais://") or _uses_aistore_backend(path):
-        from lhotse.ais import AISRangeReader
-
-        return AISRangeReader(path)
+    if is_valid_url(path):
+        return open_seekable(path)
     handle = open_best(path, "rb")
     # Large filesystem block sizes can make a header read prefetch megabytes.
     # Bound local buffering for random member access, retaining other I/O backends.
@@ -446,16 +439,6 @@ def _reset_after_fork() -> None:
     _HANDLES.clear()
     _RESOLVED_PATHS.clear()
     _REGISTRY_LOCK = threading.Lock()
-
-
-def _uses_aistore_backend(path: str) -> bool:
-    """Return whether ``open_best`` would route this URL through AIStore."""
-    if not is_valid_url(path):
-        return False
-    backend = get_current_io_backend()
-    if isinstance(backend, CompositeIOBackend):
-        backend = backend.backend_for(path)
-    return isinstance(backend, AIStoreIOBackend)
 
 
 if hasattr(os, "register_at_fork"):

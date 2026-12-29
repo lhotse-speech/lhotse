@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from functools import lru_cache
 from io import BytesIO, StringIO
 from pathlib import Path
-from typing import Any, Dict, Generator, Iterable, List, Optional, Type, Union
+from typing import Any, BinaryIO, Dict, Generator, Iterable, List, Optional, Type, Union
 
 import yaml
 from packaging.version import parse as parse_version
@@ -55,6 +55,18 @@ def open_best(path: Pathlike, mode: str = "r"):
                 f"or {AIS_ENDPOINT_ENVVAR} is not defined."
             )
         raise
+
+
+def open_seekable(path: Pathlike) -> BinaryIO:
+    """Open a binary stream for random access using the selected I/O backend.
+
+    AIStore's sequential reader does not implement seek(). For S3, limit each
+    range request to avoid fetching the rest of an object on every seek.
+    """
+    if not is_valid_url(str(path)):
+        return open_best(path, "rb")
+
+    return get_current_io_backend().open_seekable(str(path))
 
 
 AIS_ENDPOINT_ENVVAR = "AIS_ENDPOINT"
@@ -805,6 +817,10 @@ class IOBackend:
     * `open(identifier: str, mode: str)` which returns a file-like object.
         Must be implemented.
 
+    * `open_seekable(identifier: str)` optionally returns a binary stream
+        supporting seek and tell for remote random access. Defaults to
+        `open(identifier, "rb")`.
+
     * `is_applicable(identifier: str) -> bool` returns `True` if a given
         backend can be used for a given identifier. True by default.
 
@@ -833,6 +849,10 @@ class IOBackend:
 
     def open(self, identifier: Pathlike, mode: str):
         raise NotImplementedError()
+
+    def open_seekable(self, identifier: str) -> BinaryIO:
+        """Override when random access needs a different reader from open()."""
+        return self.open(identifier, "rb")
 
     @classmethod
     def is_available(cls) -> bool:
@@ -914,6 +934,19 @@ class SmartOpenIOBackend(IOBackend):
     def open(self, identifier: Pathlike, mode: str):
         return SmartOpen.open(identifier, mode)
 
+    def open_seekable(self, identifier: str) -> BinaryIO:
+        if SmartOpen.smart_open is None:
+            SmartOpen.setup()
+        params = dict(SmartOpen.transport_params or {})
+        if identifier.startswith("s3://"):
+            params.setdefault("defer_seek", True)
+            params.setdefault("buffer_size", 64 * 1024)
+            params.setdefault("range_chunk_size", 128 * 1024)
+        # Indexed gzip readers need the raw compressed bytes.
+        return SmartOpen.open(
+            identifier, "rb", transport_params=params, compression="disable"
+        )
+
     @classmethod
     def is_available(cls) -> bool:
         return is_module_available("smart_open")
@@ -924,6 +957,11 @@ class AIStoreIOBackend(IOBackend):
     Uses `aistore` client (if installed and enabled via AIS_ENDPOINT env var)
     to download data from AIStore if the identifier is a URL/URI.
     """
+
+    def open_seekable(self, identifier: str) -> BinaryIO:
+        from lhotse.ais import AISRangeReader
+
+        return AISRangeReader(identifier)
 
     def open(self, identifier: str, mode: str):
         client, version = get_aistore_client()
@@ -1089,6 +1127,13 @@ class CompositeIOBackend(IOBackend):
 
     def open(self, identifier: Pathlike, mode: str):
         return self.backend_for(identifier).open(identifier, mode)
+
+    def open_seekable(self, identifier: str) -> BinaryIO:
+        # An explicit ais:// URI selects AIStore even when the SDK is only
+        # configured in the worker that performs the first read.
+        if identifier.startswith("ais://"):
+            return AIStoreIOBackend().open_seekable(identifier)
+        return self.backend_for(identifier).open_seekable(identifier)
 
     def backend_for(self, identifier: Pathlike) -> IOBackend:
         """Resolve a path without opening or reading the object."""
