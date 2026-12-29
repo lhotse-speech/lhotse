@@ -322,6 +322,15 @@ It is accepted as an argument in most dataset classes, and defaults to :class:`~
 Other available choices are :class:`~lhotse.dataset.input_strategies.AudioSamples` for working with waveforms directly,
 and :class:`~lhotse.dataset.input_strategies.OnTheFlyFeatures`, which wraps a :class:`~lhotse.features.base.FeatureExtractor` and applies it to a batch of recordings. These strategies automatically pad and collate the inputs, and provide information about the original signal lengths: as a number of frames/samples, binary mask, or start-end frame/sample pairs.
 
+When a batch contains several :ref:`cuts from the same remote recording <remote-recordings>`,
+``AudioSamples`` can reuse the same encoded bytes across cuts. Serial collation
+caches up to 16 MiB of 128 KiB pages and 16 open files for the duration of the
+batch. Parallel reads use independent readers. Keep the source objects immutable.
+
+With ``AudioSamples(use_batch_loader=True)``, AIStore batches whole recordings
+and extracts archive members. For partial reads of objects that support byte
+ranges, the decoder requests the bytes it needs during collation.
+
 Which strategy to choose?
 *************************
 

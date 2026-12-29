@@ -194,60 +194,6 @@ into one local index pack::
 The pack stores the shard paths and offsets. Reading it fetches the requested
 ranges from the object store without listing the bucket or opening sidecars.
 
-Reading short cuts from remote recordings
-******************************************
-
-When you load a short cut from a long recording, the decoder can seek to
-the requested time. For ``url`` sources, Lhotse automatically fetches the
-byte ranges the decoder needs when the I/O backend supports bounded reads.
-Existing manifests work without changes or an audio index.
-
-For example, given a one-minute stereo FLAC file at 48 kHz:
-
-.. code-block:: python
-
-    from lhotse import AudioSource, Recording
-
-    recording = Recording(
-        id="session",
-        sources=[AudioSource(type="url", channels=[0, 1], source="s3://bucket/session.flac")],
-        sampling_rate=48000,
-        num_samples=2880000,
-        duration=60.0,
-    )
-    cut = recording.to_mono().to_cut().truncate(offset=29.5, duration=1)
-    samples = cut.resample(16000).load_audio()
-
-``Recording.to_mono()`` lazily averages channels before the recording is mixed
-with any other track. Omit it to keep both channels. Partial resampling reads
-filter context to align samples with the parent recording.
-
-AIStore uses ``AISRangeReader``. Direct S3 access requires a version of
-``smart_open[s3]`` with ``range_chunk_size`` support for bounded reads.
-Local S3 mirrors take precedence. Other backends download the file as usual.
-You can cache whole downloads with ``lhotse.set_caching_enabled(True)``.
-
-Whole recordings are read sequentially. With ``AudioSamples(use_batch_loader=True)``,
-AIStore still batches whole recordings and extracts archive members.
-Serial audio collation shares up to 16 MiB of 128 KiB pages and 16 cached
-handles per batch. Parallel reads use independent readers. Use immutable
-objects. Small files or poorly indexed codecs may still require reading the
-whole object.
-
-To seek by timestamp in single-stream Ogg Opus or M4A AAC files, install
-``av`` and select the optional PyAV decoder when creating and loading recordings.
-
-.. code-block:: python
-
-    from lhotse import audio_backend
-
-    with audio_backend("PyAVBackend"):
-        recording = Recording.from_file("interview.opus")
-        samples = recording.load_audio(offset=12.5, duration=1)
-
-PyAV decodes Opus at 48 kHz. Seeking in lossy audio can produce slightly
-different samples from sequential decoding. Check alignment on your corpus.
-
 Environment variables
 *********************
 
