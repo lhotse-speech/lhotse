@@ -481,6 +481,7 @@ class DataCut(Cut, CustomFieldMixin, metaclass=ABCMeta):
             channel=self.channel,
             augment_fn=augment_fn,
         )
+        features_info.recording_id = self.recording_id
         # The fastest way to instantiate a copy of the cut with a Features object attached
         return fastcopy(self, features=features_info)
 

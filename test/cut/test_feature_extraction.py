@@ -81,6 +81,8 @@ def test_extract_and_store_features(cut):
         cut_with_feats = cut.compute_and_store_features(
             extractor=extractor, storage=storage
         )
+        assert cut_with_feats.features.recording_id == cut.recording_id
+        validate(cut_with_feats.drop_recording(), read_data=True)
         arr = cut_with_feats.load_features()
     assert arr.shape[0] == 100
     assert arr.shape[1] == extractor.feature_dim(cut.sampling_rate)
@@ -95,6 +97,11 @@ def test_extract_and_store_features_from_mixed_cut(cut, mix_eagerly):
             extractor=extractor, storage=storage, mix_eagerly=mix_eagerly
         )
         validate(cut_with_feats)
+        if mix_eagerly:
+            assert cut_with_feats.features.recording_id == mixed_cut.id
+        else:
+            for track in cut_with_feats.tracks:
+                assert track.cut.features.recording_id == track.cut.recording_id
         arr = cut_with_feats.load_features()
     assert arr.shape[0] == 200
     assert arr.shape[1] == extractor.feature_dim(mixed_cut.sampling_rate)
