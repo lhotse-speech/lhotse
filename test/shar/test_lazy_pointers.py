@@ -772,7 +772,7 @@ def test_ais_collect_queues_shar_ptr_fallback_when_byte_range_unsupported():
         batch = []
         shar_ptr_fallback = []
         result = loader._collect_manifest_urls(
-            rec,
+            rec.sources[0],
             batch,
             shar_ptr_uses_batch=False,
             shar_ptr_fallback=shar_ptr_fallback,
@@ -818,7 +818,7 @@ def test_ais_does_not_batch_name_validated_pointer():
     shar_ptr_fallback = []
 
     assert not loader._collect_manifest_urls(
-        rec,
+        rec.sources[0],
         object(),
         shar_ptr_uses_batch=True,
         shar_ptr_fallback=shar_ptr_fallback,
@@ -967,7 +967,7 @@ def test_ais_byte_range_path_when_sdk_supports_it():
         loader = AISBatchLoader.__new__(AISBatchLoader)
         batch = aistore.Client("http://localhost:8080").batch()
         result = loader._collect_manifest_urls(
-            rec,
+            rec.sources[0],
             batch,
             shar_ptr_uses_batch=True,
             shar_ptr_fallback=[],

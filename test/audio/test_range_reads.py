@@ -14,9 +14,17 @@ from lhotse import (
     get_current_audio_backend,
 )
 from lhotse.audio import AudioLoadingError
+from lhotse.caching import AudioCache
 from lhotse.dataset import AudioSamples
 from lhotse.indexing import _open_for_indexed_read
-from lhotse.serialization import AIStoreIOBackend, IOBackend, io_backend
+from lhotse.serialization import (
+    AIStoreIOBackend,
+    CompositeIOBackend,
+    IOBackend,
+    SmartOpenIOBackend,
+    io_backend,
+    open_seekable,
+)
 from lhotse.testing.dummies import dummy_recording
 
 
@@ -25,6 +33,9 @@ class Storage(IOBackend):
         self.data = data
         self.reads = []
         self.files = []
+
+    def supports_range_reads(self, identifier):
+        return True
 
     def open(self, identifier, mode):
         reads = self.reads
@@ -38,11 +49,6 @@ class Storage(IOBackend):
 
         self.files.append(File(self.data))
         return self.files[-1]
-
-
-@pytest.fixture(autouse=True)
-def use_ranges(monkeypatch):
-    monkeypatch.setenv("LHOTSE_AUDIO_RANGE_READS", "1")
 
 
 def test_indexed_reader_obeys_backend():
@@ -73,9 +79,13 @@ def test_url_crop(monkeypatch, fmt, ais):
     assert rec == Recording.from_dict(rec.to_dict())
     if ais:
         monkeypatch.setattr(
+            "lhotse.ais.batch_loader.get_aistore_client",
+            lambda: pytest.fail("unexpected whole-object prefetch"),
+        )
+        monkeypatch.setattr(
             "lhotse.ais.AISRangeReader", lambda uri: storage.open(uri, "rb")
         )
-    with io_backend(AIStoreIOBackend() if ais else storage):
+    with io_backend(CompositeIOBackend([AIStoreIOBackend() if ais else storage])):
         cut = rec.to_cut().truncate(offset=11, duration=1)
         overlapping = rec.to_cut().truncate(offset=11.5, duration=1)
         audio, lengths = AudioSamples(use_batch_loader=ais, mono_downmix=False)(
@@ -93,6 +103,23 @@ def test_url_crop(monkeypatch, fmt, ais):
         assert storage.reads
         assert sum(n for _, n in storage.reads) < len(storage.data) // 2
         assert len(storage.reads) == len(set(storage.reads))
+
+
+def test_padded_custom_recording_reads_only_the_crop():
+    memory = dummy_recording(0, duration=24, with_data=True)
+    storage = Storage(memory.sources[0].source)
+    cut = memory.to_cut().truncate(offset=11, duration=1)
+    cut.target = memory.copy_with(
+        sources=[AudioSource("url", [0], "s3://bucket/target.wav")]
+    )
+    padded = cut.pad(duration=2, direction="both")
+    with io_backend(storage):
+        audio, lengths = AudioSamples(use_batch_loader=True)(
+            CutSet.from_cuts([padded]), recording_field="target"
+        )
+    assert lengths.tolist() == [32000]
+    np.testing.assert_array_equal(audio, padded.load_audio())
+    assert sum(n for _, n in storage.reads) < len(storage.data) // 2
 
 
 @pytest.mark.parametrize("missing", [False, True])
@@ -115,7 +142,7 @@ def test_fault_tolerant_url_read(missing, partial, monkeypatch):
             raise FileNotFoundError("missing object")
         return stream
 
-    backend = IOBackend()
+    backend = Storage(b"")
     monkeypatch.setattr(backend, "open", open_object)
     with io_backend(backend):
         audio, lengths, kept = AudioSamples(fault_tolerant=True)(
@@ -144,15 +171,17 @@ def test_truncated_range_reply():
         AudioSource("url", [0], "s3://bucket/a.wav").load_audio(duration=1)
 
 
-def test_mirror_bypasses_remote_client(tmp_path, monkeypatch):
+@pytest.mark.parametrize("partial", [False, True])
+def test_mirror_bypasses_remote_client(tmp_path, monkeypatch, partial):
     data = np.arange(48000, dtype=np.int16)
     (tmp_path / "bucket").mkdir()
     sf.write(tmp_path / "bucket" / "a.wav", data, 16000)
     monkeypatch.setenv("LHOTSE_S3_LOCAL_MIRROR_ROOTS", str(tmp_path))
     src = AudioSource("url", [0], "s3://bucket/a.wav")
     with io_backend(Storage(b"")):
-        out = src.load_audio(offset=1, duration=1)
-    np.testing.assert_array_equal(out[0], data[16000:32000] / 32768)
+        out = src.load_audio(offset=1, duration=1) if partial else src.load_audio()
+    expected = data[16000:32000] if partial else data
+    np.testing.assert_array_equal(out[0], expected / 32768)
 
 
 def test_pyav_opus_remote():
@@ -187,11 +216,12 @@ def test_backend_restored_when_decoder_fails():
     assert get_current_audio_backend() is decoder
 
 
-def test_url_range_reads_are_opt_in(monkeypatch):
-    monkeypatch.delenv("LHOTSE_AUDIO_RANGE_READS")
+def test_url_without_range_support(monkeypatch):
+    # Even a seekable stream might need to download the entire object to seek.
     memory = dummy_recording(0, with_data=True)
     backend = IOBackend()
     stream = BytesIO(memory.sources[0].source)
+    monkeypatch.setattr(stream, "seek", lambda *args: pytest.fail("unexpected seek"))
     monkeypatch.setattr(backend, "open", lambda path, mode: stream)
     source = AudioSource(type="url", channels=[0], source="s3://bucket/full.wav")
     with io_backend(backend), pytest.warns(UserWarning, match="entire file"):
@@ -200,8 +230,50 @@ def test_url_range_reads_are_opt_in(monkeypatch):
     np.testing.assert_array_equal(audio, memory.load_audio()[:, 4000:8000])
 
 
+@pytest.mark.parametrize("ranges", [False, True])
+def test_cached_url_crop(monkeypatch, ranges):
+    memory = dummy_recording(0, with_data=True)
+    stream = BytesIO(memory.sources[0].source)
+    backend = Storage(b"") if ranges else IOBackend()
+    monkeypatch.setattr(backend, "open", lambda path, mode: stream)
+    monkeypatch.setattr(
+        backend, "open_seekable", lambda path: pytest.fail("unexpected range")
+    )
+    source = AudioSource("url", [0], "s3://bucket/cached.wav")
+    previous = AudioCache.enabled()
+    AudioCache.enable()
+    try:
+        with io_backend(backend):
+            if ranges:
+                np.testing.assert_array_equal(source.load_audio(), memory.load_audio())
+            for offset in (0, 0.5):
+                audio = source.load_audio(offset=offset, duration=0.5)
+                start = int(offset * memory.sampling_rate)
+                np.testing.assert_array_equal(
+                    audio, memory.load_audio()[:, start : start + 8000]
+                )
+        assert stream.closed
+    finally:
+        AudioCache.enable(previous)
+
+
+@pytest.mark.parametrize("bounded", [False, True])
+def test_smart_open_only_uses_bounded_s3_reads(monkeypatch, bounded):
+    s3 = pytest.importorskip("smart_open.s3")
+    monkeypatch.setattr(s3, "MISSING_DEPS", False, raising=False)
+    monkeypatch.setattr(
+        s3, "open", (lambda range_chunk_size=None: None) if bounded else (lambda: None)
+    )
+    backend = SmartOpenIOBackend()
+    backend._supports_s3_ranges.cache_clear()
+    try:
+        assert backend.supports_range_reads("s3://bucket/a.wav") is bounded
+        assert not backend.supports_range_reads("https://example.org/a.wav")
+    finally:
+        backend._supports_s3_ranges.cache_clear()
+
+
 def test_smart_open_range_parameters(monkeypatch):
-    from lhotse.serialization import SmartOpenIOBackend, open_seekable
     from lhotse.utils import SmartOpen
 
     params = {"client": object(), "buffer_size": 4096}

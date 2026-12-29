@@ -197,10 +197,10 @@ ranges from the object store without listing the bucket or opening sidecars.
 Reading short cuts from remote recordings
 ******************************************
 
-By default, Lhotse downloads a URL-backed recording before decoding a cut.
-For long recordings in object storage, set ``LHOTSE_AUDIO_RANGE_READS=1``.
-The decoder can then seek inside the object and fetch just the ranges it needs.
-Existing ``url`` sources work without changing the manifest or building an index.
+When you load a short cut from a long recording, the decoder can seek to
+the requested time. For ``url`` sources, Lhotse automatically fetches the
+byte ranges the decoder needs when the I/O backend supports bounded reads.
+Existing manifests work without changes or an audio index.
 
 For example, given a one-minute stereo FLAC file at 48 kHz:
 
@@ -222,12 +222,17 @@ For example, given a one-minute stereo FLAC file at 48 kHz:
 with any other track. Omit it to keep both channels. Partial resampling reads
 filter context to align samples with the parent recording.
 
-Use immutable objects and a backend that supports byte ranges. AIStore uses
-``AISRangeReader``. For direct S3 access install ``smart_open[s3]`` with
-``range_chunk_size`` support. Local S3 mirrors take precedence.
+AIStore uses ``AISRangeReader``. Direct S3 access requires a version of
+``smart_open[s3]`` with ``range_chunk_size`` support for bounded reads.
+Local S3 mirrors take precedence. Other backends download the file as usual.
+You can cache whole downloads with ``lhotse.set_caching_enabled(True)``.
+
+Whole recordings are read sequentially. With ``AudioSamples(use_batch_loader=True)``,
+AIStore still batches whole recordings and extracts archive members.
 Serial audio collation shares up to 16 MiB of 128 KiB pages and 16 cached
-handles per batch. Parallel reads use independent readers. Small files or
-poorly indexed codecs may still require reading the whole object.
+handles per batch. Parallel reads use independent readers. Use immutable
+objects. Small files or poorly indexed codecs may still require reading the
+whole object.
 
 To seek by timestamp in single-stream Ogg Opus or M4A AAC files, install
 ``av`` and select the optional PyAV decoder when creating and loading recordings.
@@ -255,10 +260,6 @@ Lhotse uses several environment variables to customize its behavior. They are as
 * ``LHOTSE_AUDIO_BACKEND`` - may be set to any of the values returned from CLI ``lhotse list-audio-backends`` to override the default behavior of trial-and-error and always use a specific audio backend.
 
 * ``LHOTSE_IO_BACKEND`` - may be set to any of the values returned from CLI ``lhotse list-io-backends`` to override how Lhotse opens paths, URLs, and URIs via ``open_best()`` (for example when reading manifests or URL-backed ``AudioSource`` objects). The same list is also available in Python via ``lhotse.available_io_backends()``.
-
-* ``LHOTSE_AUDIO_RANGE_READS=1`` enables byte-range reads for partial
-  URL-backed audio. ``AISBatchLoader`` leaves these URL sources for the decoder
-  instead of prefetching whole objects. The default is disabled.
 
 * ``LHOTSE_S3_LOCAL_MIRROR_ROOTS`` - optional ``os.pathsep``-separated local
   roots (``:`` on Unix, ``;`` on Windows) used to resolve URL-backed audio

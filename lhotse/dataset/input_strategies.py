@@ -245,8 +245,8 @@ class AudioSamples(BatchIO):
         :param executor_type: the type of executor used for parallel audio reads
             (only relevant when ``num_workers>0``).
         :param use_batch_loader: When ``True``, enables batch loading of audio data from AIStore.
-            With ``LHOTSE_AUDIO_RANGE_READS=1``, URL audio is left for the decoder
-            so that a short cut does not trigger a whole-object download.
+            Whole recordings and archive members are batched. For partial reads of
+            range-readable objects, the decoder fetches the required bytes directly.
             Requires the input CutSet to be eager (not lazy).
         :param ais_force_individual: only meaningful when ``use_batch_loader=True``. When
             ``True``, the underlying :class:`~lhotse.ais.AISBatchLoader` skips the MOSS

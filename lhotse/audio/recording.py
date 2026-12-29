@@ -386,6 +386,10 @@ class Recording:
             recording=self,
         )
 
+    def _is_full_duration(self, duration: Optional[Seconds]) -> bool:
+        """Read the entire recording for near-full requests and trim excess samples."""
+        return duration is None or isclose(duration, self.duration, abs_tol=1e-3)
+
     @rich_exception_info
     def load_audio(
         self,
@@ -395,11 +399,10 @@ class Recording:
     ) -> np.ndarray:
         """
         Read the audio samples from the underlying audio source (path, URL, unix pipe/command).
+        Partial reads of remote recordings use byte ranges when the I/O backend supports them.
 
         :param channels: int or iterable of ints, a subset of channel IDs to read (reads all by default).
         :param offset: seconds, where to start reading the audio (at offset 0 by default).
-            For remote audio, set LHOTSE_AUDIO_RANGE_READS=1 to let the
-            decoder read byte ranges on backends supporting random access.
         :param duration: seconds, indicates the total audio time to read (starting from ``offset``).
         :return: a numpy array of audio samples with shape ``(num_channels, num_samples)``.
         """
@@ -409,11 +412,8 @@ class Recording:
             f"is smaller than the requested offset {offset}s."
         )
 
-        # Micro-optimization for a number of audio loading cases:
-        # if duration is very close to full recording,
-        # just read everything, and we'll discard some samples at the end.
         orig_duration = duration
-        if duration is not None and isclose(duration, self.duration, abs_tol=1e-3):
+        if self._is_full_duration(duration):
             duration = None
 
         channels, transforms = self._source_channels_and_transforms(channels)
@@ -519,11 +519,8 @@ class Recording:
             )
             return video, None
 
-        # Micro-optimization for a number of audio loading cases:
-        # if duration is very close to full recording,
-        # just read everything, and we'll discard some samples at the end.
         orig_duration = duration
-        if duration is not None and isclose(duration, self.duration, abs_tol=1e-3):
+        if self._is_full_duration(duration):
             duration = None
 
         channels, transforms = self._source_channels_and_transforms(channels)

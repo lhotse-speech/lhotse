@@ -102,7 +102,7 @@ def test_ais_batch_loader_routes_mirrored_tar_member_locally(tmp_path, monkeypat
     loader = AISBatchLoader.__new__(AISBatchLoader)
 
     has_ais_url = loader._collect_manifest_urls(
-        recording,
+        recording.sources[0],
         object(),
         shar_ptr_uses_batch=False,
         shar_ptr_fallback=[],
@@ -141,7 +141,7 @@ def test_ais_batch_loader_leaves_mirrored_shar_pointer_for_local_loading(
     loader = AISBatchLoader.__new__(AISBatchLoader)
 
     has_ais_url = loader._collect_manifest_urls(
-        recording,
+        recording.sources[0],
         object(),
         shar_ptr_uses_batch=False,
         shar_ptr_fallback=[],

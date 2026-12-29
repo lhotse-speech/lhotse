@@ -1,7 +1,6 @@
 """Bounded random access to encoded audio in object storage."""
 
 import io
-import os
 from collections import OrderedDict
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
@@ -14,11 +13,6 @@ _PAGE_SIZE = 128 * 1024
 _MAX_PAGES = 128  # 16 MiB of encoded audio
 _MAX_HANDLES = 16
 _Pages = OrderedDict[tuple[str, int, int], bytes]
-
-
-def audio_range_reads_enabled() -> bool:
-    """Whether URL-backed audio should use the backend's random-access reader."""
-    return os.environ.get("LHOTSE_AUDIO_RANGE_READS") == "1"
 
 
 class CachedRangeReader:
@@ -117,7 +111,7 @@ _batch_cache: ContextVar[Optional[_AudioReadCache]] = ContextVar(
 @contextmanager
 def audio_read_cache(*, enabled: bool) -> Iterator[None]:
     """Share pages and handles only while reading a batch serially."""
-    if not enabled or not audio_range_reads_enabled():
+    if not enabled:
         yield
         return
     with ExitStack() as stack:
