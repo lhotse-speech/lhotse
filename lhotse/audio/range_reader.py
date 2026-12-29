@@ -6,7 +6,7 @@ from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from typing import BinaryIO, Iterator, Optional
 
-from lhotse.audio.utils import AudioLoadingError
+from lhotse.audio.utils import AudioLoadingError, audio_url_for_display
 from lhotse.serialization import open_seekable
 
 _PAGE_SIZE = 128 * 1024
@@ -25,6 +25,19 @@ class CachedRangeReader:
         self.pages = pages
         self.position = 0
         self.error: Optional[Exception] = None
+        self._fetched_pages: set[int] = set()
+
+    def __repr__(self) -> str:
+        return f"<CachedRangeReader {audio_url_for_display(self.name)}>"
+
+    @property
+    def num_fetched_pages(self) -> int:
+        """Count distinct pages fetched by this decode, even after cache eviction."""
+        return len(self._fetched_pages)
+
+    @property
+    def fetched_entire_file(self) -> bool:
+        return 0 < self.size <= self.num_fetched_pages * _PAGE_SIZE
 
     def seekable(self) -> bool:
         return True
@@ -59,6 +72,7 @@ class CachedRangeReader:
             raise EOFError(
                 f"Expected {count} bytes at offset {start}, received {len(block)}"
             )
+        self._fetched_pages.add(start)
         if len(self.pages) >= _MAX_PAGES:
             self.pages.popitem(last=False)
         self.pages[key] = block
@@ -134,7 +148,9 @@ def open_audio_range(path: str) -> Iterator[CachedRangeReader]:
             finally:
                 if reader.error is not None:
                     raise reader.error
-    except (AudioLoadingError, ImportError):
+    except (AudioLoadingError, ImportError, Warning):
         raise
     except Exception as exc:
-        raise AudioLoadingError(f"Range read failed for {path}: {exc}") from exc
+        raise AudioLoadingError(
+            f"Range read failed for {audio_url_for_display(path)}: {exc}"
+        ) from exc

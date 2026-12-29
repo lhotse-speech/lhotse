@@ -27,6 +27,7 @@ from lhotse.audio.utils import (
     DurationMismatchError,
     VideoInfo,
     VideoLoadingError,
+    audio_url_for_display,
     get_audio_duration_mismatch_tolerance,
 )
 from lhotse.caching import AudioCache
@@ -97,8 +98,42 @@ def supports_audio_range_reads(url: str) -> bool:
     return get_current_io_backend().supports_range_reads(url)
 
 
+def _warn_full_download(
+    url: str,
+    offset: Seconds,
+    duration: Optional[Seconds],
+    size: int,
+    num_pages: Optional[int] = None,
+) -> None:
+    if num_pages is None:
+        reason = "Byte ranges are unavailable for this URL."
+        if not AudioCache.enabled():
+            reason += " Use lhotse.set_caching_enabled(True) to cache repeated reads."
+    elif num_pages == 1:
+        reason = "The file fits in a single byte range."
+    else:
+        reason = (
+            f"The decoder needed all {num_pages} pages. "
+            "For large recordings, check the file's seek index."
+        )
+    length = "to end" if duration is None else f"{duration}s"
+    # A fresh registry reports repeated downloads without retaining every URL
+    # and timestamp in the module's warning registry for the life of the worker.
+    warnings.warn_explicit(
+        f"Partial audio read of {audio_url_for_display(url)} "
+        f"(offset={offset}s, duration={length}) fetched the entire file "
+        f"(100%, {size} bytes). {reason}",
+        category=UserWarning,
+        filename=__file__,
+        lineno=_warn_full_download.__code__.co_firstlineno,
+        module=__name__,
+    )
+
+
 @contextmanager
-def _open_url(url: str, *, partial: bool) -> Iterator[PathOrFilelike]:
+def _open_url(
+    url: str, *, offset: Seconds, duration: Optional[Seconds]
+) -> Iterator[PathOrFilelike]:
     """Use a local mirror, cached file or byte ranges before downloading a URL."""
     path = resolve_s3_to_local_mirror(url)
     if not is_valid_url(path) and Path(path).is_file():
@@ -110,22 +145,32 @@ def _open_url(url: str, *, partial: bool) -> Iterator[PathOrFilelike]:
         yield BytesIO(data)
         return
 
+    partial = offset != 0.0 or duration is not None
     if partial and supports_audio_range_reads(path):
         with open_audio_range(path) as reader:
-            yield reader
+            try:
+                yield reader
+            finally:
+                if reader.fetched_entire_file:
+                    _warn_full_download(
+                        url,
+                        offset=offset,
+                        duration=duration,
+                        size=reader.size,
+                        num_pages=reader.num_fetched_pages,
+                    )
         return
 
-    if partial and not AudioCache.enabled():
-        warnings.warn(
-            "Reading an audio subset from this URL downloads the entire file. "
-            "Use lhotse.set_caching_enabled(True) to cache it."
-        )
     try:
         with open_best(path, "rb") as stream:
             data = stream.read()
     except (OSError, ValueError) as exc:
-        raise AudioLoadingError(f"Failed to read audio from {path}: {exc}") from exc
+        raise AudioLoadingError(
+            f"Failed to read audio from {audio_url_for_display(path)}: {exc}"
+        ) from exc
     AudioCache.add_to_cache(url, data)
+    if partial:
+        _warn_full_download(url, offset=offset, duration=duration, size=len(data))
     yield BytesIO(data)
 
 
@@ -408,9 +453,7 @@ class AudioSource:
             source = BytesIO(audio_bytes)
 
         elif self.type == "url":
-            with _open_url(
-                str(source), partial=offset != 0.0 or duration is not None
-            ) as stream:
+            with _open_url(str(source), offset=offset, duration=duration) as stream:
                 yield stream
             return
 

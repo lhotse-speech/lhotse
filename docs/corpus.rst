@@ -55,8 +55,21 @@ the filter to keep the result aligned with the original recording.
 
 Lhotse checks configured local S3 mirrors first. AIStore uses
 ``AISRangeReader``. For direct S3 access, install a version of
-``smart_open[s3]`` that supports ``range_chunk_size``. Small files and
-poorly indexed codecs may still require reading the entire object.
+``smart_open[s3]`` that supports ``range_chunk_size``.
+
+The audio decoder reads the header and maps timestamps to samples.
+Lhotse fetches the byte ranges it asks for, so variable header lengths
+and bit rates need no special handling in the storage backend. Format
+support depends on the installed decoders. If none can decode the stream,
+the default audio backend raises ``AudioLoadingError``. For example, raw
+PCM needs external information about sample format, rate and channels.
+
+A short cut can still fetch the entire file. A small recording may fit
+in a single read, and seeking near the end of some MP3 files requires
+scanning earlier frames. Lhotse warns each time a partial URL read fetches
+the entire file. The warning includes the object URL without credentials
+or query parameters, the requested offset and duration, and the file size
+in bytes. Reads served from the cache do not count toward the transfer.
 
 Lhotse reads whole recordings sequentially. Backends without byte-range
 support download the entire file even for short cuts. You can cache those

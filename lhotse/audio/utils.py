@@ -5,6 +5,7 @@ import warnings
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from typing import Callable, Optional
+from urllib.parse import urlsplit
 
 from lhotse.utils import NonPositiveEnergyError, Seconds, fastcopy, suppress_and_warn
 
@@ -12,6 +13,14 @@ _DEFAULT_LHOTSE_AUDIO_DURATION_MISMATCH_TOLERANCE: Seconds = 0.5
 _LHOTSE_AUDIO_DURATION_MISMATCH_TOLERANCE: Seconds = (
     _DEFAULT_LHOTSE_AUDIO_DURATION_MISMATCH_TOLERANCE
 )
+
+
+def audio_url_for_display(url: str) -> str:
+    """Keep the object path but omit credentials, signed query strings and fragments."""
+    parts = urlsplit(url)
+    return parts._replace(
+        netloc=parts.netloc.rsplit("@", 1)[-1], query="", fragment=""
+    ).geturl()
 
 
 @dataclass

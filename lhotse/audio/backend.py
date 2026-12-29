@@ -9,7 +9,17 @@ from functools import lru_cache
 from io import BytesIO, IOBase
 from pathlib import Path
 from subprocess import PIPE, CalledProcessError, run
-from typing import Any, Generator, List, NamedTuple, Optional, Tuple, Union
+from typing import (
+    Any,
+    Callable,
+    Generator,
+    List,
+    NamedTuple,
+    Optional,
+    Tuple,
+    TypeVar,
+    Union,
+)
 
 import numpy as np
 import torch
@@ -541,6 +551,7 @@ class LibsndfileBackend(AudioBackend):
     def handles_special_case(self, path_or_fd: Union[Pathlike, FileObject]) -> bool:
         if (
             isinstance(path_or_fd, BytesIO)
+            and not is_torchcodec_available()
             and not torchaudio_ffmpeg_backend_available()
         ):
             return True  # prefer this to old torchaudio for file IO
@@ -708,6 +719,10 @@ class PyAVBackend(AudioBackend):
 
 
 class AudioreadBackend(AudioBackend):
+    def is_applicable(self, path_or_fd: Union[Pathlike, FileObject]) -> bool:
+        # audioread accepts a path or an already decoded audio iterator.
+        return isinstance(path_or_fd, (str, Path)) or hasattr(path_or_fd, "samplerate")
+
     def read_audio(
         self,
         path_or_fd: Union[Pathlike, FileObject],
@@ -732,6 +747,9 @@ class AudioreadBackend(AudioBackend):
         return audioread_info(path_or_fd)
 
 
+_Result = TypeVar("_Result")
+
+
 class CompositeAudioBackend(AudioBackend):
     """
     Combines multiple audio backends.
@@ -750,60 +768,84 @@ class CompositeAudioBackend(AudioBackend):
         duration: Optional[Seconds] = None,
         force_opus_sampling_rate: Optional[int] = None,
     ) -> Tuple[np.ndarray, int]:
-        candidates = []
-        for b in self.backends:
-            if b.handles_special_case(path_or_fd):
-                candidates.append(b)
+        return self._read_with_fallback(
+            path_or_fd,
+            backends=self.backends,
+            description="Reading audio",
+            read=lambda backend: backend.read_audio(
+                path_or_fd=path_or_fd,
+                offset=offset,
+                duration=duration,
+                force_opus_sampling_rate=force_opus_sampling_rate,
+            ),
+        )
 
-        assert len(candidates) < 2, (
+    def supports_info(self) -> bool:
+        return True
+
+    def info(
+        self,
+        path_or_fd: Union[Pathlike, FileObject],
+        force_opus_sampling_rate: Optional[int] = None,
+    ):
+        return self._read_with_fallback(
+            path_or_fd,
+            backends=[b for b in self.backends if b.supports_info()],
+            description="Fetching info about audio",
+            read=lambda backend: backend.info(path_or_fd=path_or_fd),
+        )
+
+    @staticmethod
+    def _read_with_fallback(
+        path_or_fd: Union[Pathlike, FileObject],
+        backends: List[AudioBackend],
+        description: str,
+        read: Callable[[AudioBackend], _Result],
+    ) -> _Result:
+        special = [b for b in backends if b.handles_special_case(path_or_fd)]
+        assert len(special) < 2, (
             f"CompositeAudioBackend has more than one sub-backend that "
             f"handles a given special case for input '{path_or_fd}'"
         )
 
-        if len(candidates) == 1:
-            try:
-                return candidates[0].read_audio(
-                    path_or_fd=path_or_fd,
-                    offset=offset,
-                    duration=duration,
-                    force_opus_sampling_rate=force_opus_sampling_rate,
-                )
-            except Exception as e:
-                raise AudioLoadingError(
-                    f"Reading audio from '{path_or_fd}' failed. Details: {type(e)}: {str(e)}"
-                )
+        # A failed probe may consume part of the header. Give each decoder
+        # the same starting position, including for embedded audio streams.
+        start = None
+        try:
+            if hasattr(path_or_fd, "seekable") and path_or_fd.seekable():
+                start = path_or_fd.tell()
+        except (OSError, ValueError) as exc:
+            raise AudioLoadingError(f"Cannot access '{path_or_fd}': {exc}") from exc
 
+        candidates = special or (b for b in backends if b.is_applicable(path_or_fd))
         exceptions = []
-        for b in self.backends:
-            if b.is_applicable(path_or_fd):
-                try:
-                    return b.read_audio(
-                        path_or_fd=path_or_fd,
-                        offset=offset,
-                        duration=duration,
-                        force_opus_sampling_rate=force_opus_sampling_rate,
-                    )
-                except Exception as e:
-                    msg = f"Exception #{len(exceptions)} ({type(b)}): "
-                    if verbose_audio_loading_exceptions():
-                        exceptions.append(f"{msg}{traceback.format_exc()}")
-                    else:
-                        exceptions.append(f"{msg}{type(e)}: {str(e)}")
+        for backend in candidates:
+            try:
+                if exceptions and start is not None:
+                    path_or_fd.seek(start)
+                return read(backend)
+            except Exception as e:
+                details = (
+                    traceback.format_exc()
+                    if verbose_audio_loading_exceptions()
+                    else f"{type(e)}: {e}"
+                )
+                exceptions.append(
+                    f"Exception #{len(exceptions)} ({type(backend)}): {details}"
+                )
 
         if not exceptions:
             raise AudioLoadingError(
                 f"No applicable backend found for input: '{path_or_fd}'"
             )
-        else:
-            NL = "\n"
-            maybe_info = (
-                ""
-                if verbose_audio_loading_exceptions()
-                else "\nSet LHOTSE_AUDIO_LOADING_EXCEPTION_VERBOSE=1 environment variable for full stack traces."
+        if not verbose_audio_loading_exceptions():
+            exceptions.append(
+                "Set LHOTSE_AUDIO_LOADING_EXCEPTION_VERBOSE=1 environment variable for full stack traces."
             )
-            raise AudioLoadingError(
-                f"Reading audio from '{path_or_fd}' failed. Details:{NL}{NL.join(exceptions)}{maybe_info}"
-            )
+        raise AudioLoadingError(
+            f"{description} from '{path_or_fd}' failed. Details:\n"
+            + "\n".join(exceptions)
+        )
 
     def supports_save(self) -> bool:
         return any(b.supports_save() for b in self.backends)
@@ -848,60 +890,6 @@ class CompositeAudioBackend(AudioBackend):
             )
             raise AudioSavingError(
                 f"Saving audio failed. Details:{NL}{NL.join(exceptions)}{maybe_info}"
-            )
-
-    def supports_info(self) -> bool:
-        return True
-
-    def info(
-        self,
-        path_or_fd: Union[Pathlike, FileObject],
-        force_opus_sampling_rate: Optional[int] = None,
-    ):
-        backends = [b for b in self.backends if b.supports_info()]
-        candidates = []
-        for b in backends:
-            if b.handles_special_case(path_or_fd):
-                candidates.append(b)
-
-        assert len(candidates) < 2, (
-            f"CompositeAudioBackend has more than one sub-backend that "
-            f"handles a given special case for input '{path_or_fd}'"
-        )
-
-        if len(candidates) == 1:
-            try:
-                return candidates[0].info(path_or_fd=path_or_fd)
-            except Exception as e:
-                raise AudioLoadingError(
-                    f"Fetching info about audio from '{path_or_fd}' failed. Details: {type(e)}: {str(e)}"
-                )
-
-        exceptions = []
-        for b in backends:
-            if b.is_applicable(path_or_fd):
-                try:
-                    return b.info(path_or_fd=path_or_fd)
-                except Exception as e:
-                    msg = f"Exception #{len(exceptions)} ({type(b)}): "
-                    if verbose_audio_loading_exceptions():
-                        exceptions.append(f"{msg}{traceback.format_exc()}")
-                    else:
-                        exceptions.append(f"{msg}{type(e)}: {str(e)}")
-
-        if not exceptions:
-            raise AudioLoadingError(
-                f"No applicable backend found for input: '{path_or_fd}'"
-            )
-        else:
-            NL = "\n"
-            maybe_info = (
-                ""
-                if verbose_audio_loading_exceptions()
-                else "\nSet LHOTSE_AUDIO_LOADING_EXCEPTION_VERBOSE=1 environment variable for full stack traces."
-            )
-            raise AudioLoadingError(
-                f"Fetching info about audio from '{path_or_fd}' failed. Details:{NL}{NL.join(exceptions)}{maybe_info}"
             )
 
 

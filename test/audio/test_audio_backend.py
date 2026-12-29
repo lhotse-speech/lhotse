@@ -206,6 +206,33 @@ def test_audio_info_from_bytes_io(backend):
         assert meta.channels == 1
 
 
+@pytest.mark.parametrize("operation", ["read_audio", "info"])
+def test_backend_fallback_restores_file_position(monkeypatch, operation):
+    def failed_probe(path_or_fd, **kwargs):
+        path_or_fd.read(12)
+        raise ValueError("Unrecognized format")
+
+    probe = LibsndfileBackend()
+    monkeypatch.setattr(probe, operation, failed_probe)
+    backend = CompositeAudioBackend([probe, LibsndfileBackend()])
+    path = Path("test/fixtures/mono_c0.wav")
+    with path.open("rb") as stream:
+        if operation == "info":
+            assert backend.info(stream) == LibsndfileBackend().info(path)
+        else:
+            audio, rate = backend.read_audio(stream)
+            expected, expected_rate = LibsndfileBackend().read_audio(path)
+            assert rate == expected_rate
+            np.testing.assert_array_equal(audio, expected)
+
+
+def test_closed_stream_reports_audio_loading_error():
+    stream = BytesIO()
+    stream.close()
+    with pytest.raises(AudioLoadingError, match="Cannot access"):
+        CompositeAudioBackend([LibsndfileBackend()]).read_audio(stream)
+
+
 @pytest.mark.skipif(not is_torchcodec_available(), reason="Requires torchcodec")
 @pytest.mark.parametrize(
     "path",

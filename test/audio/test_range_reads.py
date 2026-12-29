@@ -1,5 +1,6 @@
 """Random access through a real decoder and instrumented remote objects."""
 
+import warnings
 from io import BytesIO
 
 import numpy as np
@@ -14,6 +15,8 @@ from lhotse import (
     get_current_audio_backend,
 )
 from lhotse.audio import AudioLoadingError
+from lhotse.audio.backend import TorchcodecBackend
+from lhotse.audio.range_reader import audio_read_cache
 from lhotse.caching import AudioCache
 from lhotse.dataset import AudioSamples
 from lhotse.indexing import _open_for_indexed_read
@@ -26,6 +29,7 @@ from lhotse.serialization import (
     open_seekable,
 )
 from lhotse.testing.dummies import dummy_recording
+from lhotse.utils import is_torchcodec_available
 
 
 class Storage(IOBackend):
@@ -103,6 +107,27 @@ def test_url_crop(monkeypatch, fmt, ais):
         assert storage.reads
         assert sum(n for _, n in storage.reads) < len(storage.data) // 2
         assert len(storage.reads) == len(set(storage.reads))
+
+
+@pytest.mark.skipif(not is_torchcodec_available(), reason="Requires torchcodec")
+def test_default_backend_falls_back_to_torchcodec_for_m4a(tmp_path):
+    path = tmp_path / "audio.m4a"
+    samples = np.zeros((1, 16000), dtype=np.float32)
+    samples[0, 4725] = 0.9
+    TorchcodecBackend().save_audio(path, samples, sampling_rate=16000)
+    storage = Storage(path.read_bytes())
+    source = AudioSource("url", [0], "s3://bucket/audio.m4a")
+    with io_backend(storage), audio_backend("default"):
+        with pytest.warns(UserWarning, match="entire file"):
+            crop = source.load_audio(offset=0.25, duration=0.25)
+        memory = Recording.from_bytes(storage.data, recording_id="aac")
+        assert memory.sampling_rate == 16000
+        np.testing.assert_array_equal(
+            crop, memory.load_audio(offset=0.25, duration=0.25)
+        )
+    assert crop.shape == (1, 4000)
+    assert crop.dtype == np.float32
+    assert np.argmax(np.abs(crop[0])) == 725
 
 
 def test_padded_custom_recording_reads_only_the_crop():
@@ -224,10 +249,72 @@ def test_url_without_range_support(monkeypatch):
     monkeypatch.setattr(stream, "seek", lambda *args: pytest.fail("unexpected seek"))
     monkeypatch.setattr(backend, "open", lambda path, mode: stream)
     source = AudioSource(type="url", channels=[0], source="s3://bucket/full.wav")
-    with io_backend(backend), pytest.warns(UserWarning, match="entire file"):
+    with io_backend(backend), pytest.warns(UserWarning, match="entire file") as caught:
         audio = source.load_audio(offset=0.25, duration=0.25)
+    message = str(caught[0].message)
+    assert source.source in message
+    assert "offset=0.25s" in message and "duration=0.25s" in message
+    assert f"{len(memory.sources[0].source)} bytes" in message
+    assert "Byte ranges are unavailable" in message
     assert stream.closed
     np.testing.assert_array_equal(audio, memory.load_audio()[:, 4000:8000])
+
+
+@pytest.mark.parametrize("cache", [True, False])
+def test_full_range_transfer_warns_only_on_cache_miss(cache):
+    memory = dummy_recording(0, with_data=True)
+    storage = Storage(memory.sources[0].source)
+    url = "s3://user:secret@bucket/audio.wav?signature=secret#secret"
+    source = AudioSource("url", [0], url)
+    with (
+        io_backend(storage),
+        audio_read_cache(enabled=cache),
+        warnings.catch_warnings(record=True) as caught,
+    ):
+        warnings.simplefilter("default", UserWarning)
+        for _ in range(2):
+            audio = source.load_audio(offset=0.25)
+            np.testing.assert_array_equal(audio, memory.load_audio()[:, 4000:])
+    transfers = 1 if cache else 2
+    assert storage.reads == [(0, len(storage.data))] * transfers
+    assert len(caught) == transfers
+    message = str(caught[0].message)
+    assert "s3://bucket/audio.wav" in message and "secret" not in message
+    assert "offset=0.25s" in message and "duration=to end" in message
+    assert "100%" in message and f"{len(storage.data)} bytes" in message
+    assert "single byte range" in message
+
+
+@pytest.mark.parametrize("last_page, expected_warnings", [(0, 0), (4, 1)])
+def test_full_range_transfer_counts_distinct_pages(
+    monkeypatch, last_page, expected_warnings
+):
+    # Re-fetching an evicted page transfers bytes but leaves a gap in the file.
+    monkeypatch.setattr("lhotse.audio.range_reader._PAGE_SIZE", 4)
+    monkeypatch.setattr("lhotse.audio.range_reader._MAX_PAGES", 1)
+    storage = Storage(b"0123456789")
+    source = AudioSource("url", [0], "ais://bucket/audio.mp3")
+    with io_backend(storage), warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        with source._open_for_reading(offset=3.5, duration=0.5) as stream:
+            for start in (0, 8, last_page):
+                stream.seek(start)
+                assert stream.read(1) == storage.data[start : start + 1]
+    assert len(caught) == expected_warnings
+    if expected_warnings:
+        assert "all 3 pages" in str(caught[0].message)
+
+
+def test_undecodable_audio_reports_the_object():
+    source = AudioSource("url", [0], "ais://bucket/audio.raw?signature=secret")
+    with (
+        io_backend(Storage(bytes(32000))),
+        pytest.warns(UserWarning, match="entire file"),
+        pytest.raises(AudioLoadingError, match="ais://bucket/audio.raw") as error,
+    ):
+        source.load_audio(offset=0.25, duration=0.5)
+    assert "secret" not in str(error.value)
+    assert "AttributeError" not in str(error.value)
 
 
 @pytest.mark.parametrize("ranges", [False, True])
@@ -243,7 +330,8 @@ def test_cached_url_crop(monkeypatch, ranges):
     previous = AudioCache.enabled()
     AudioCache.enable()
     try:
-        with io_backend(backend):
+        with io_backend(backend), warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", UserWarning)
             if ranges:
                 np.testing.assert_array_equal(source.load_audio(), memory.load_audio())
             for offset in (0, 0.5):
@@ -252,6 +340,7 @@ def test_cached_url_crop(monkeypatch, ranges):
                 np.testing.assert_array_equal(
                     audio, memory.load_audio()[:, start : start + 8000]
                 )
+        assert len(caught) == (0 if ranges else 1)
         assert stream.closed
     finally:
         AudioCache.enable(previous)
