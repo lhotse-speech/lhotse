@@ -1,7 +1,9 @@
 import logging
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from dataclasses import dataclass
 from itertools import groupby, islice
+from operator import itemgetter
 from typing import (
     Any,
     Callable,
@@ -674,13 +676,21 @@ class SupervisionSet(Serializable, AlgorithmMixin):
         segments = []
         num_total = len(ctm_words)
         num_overspanned = 0
-        recordings = set([s.recording_id for s in self])
+        # Reuse the index needed by find() instead of consuming the input twice.
+        recordings = self._index_by_recording_id_and_cache()
         recordings = (
             tqdm(recordings, desc="Adding alignments") if verbose else recordings
         )
+        word_start = itemgetter(2)
+        tolerance = 1e-3
         for reco_id in recordings:
             if reco_id in reco_to_ctm:
+                words = reco_to_ctm[reco_id]
                 for seg in self.find(recording_id=reco_id):
+                    # CTM words are sorted by start. Keep both boundaries inclusive
+                    # and check full containment below, since word ends may overlap.
+                    left = bisect_left(words, seg.start - tolerance, key=word_start)
+                    right = bisect_right(words, seg.end + tolerance, key=word_start)
                     alignment = [
                         AlignmentItem(
                             symbol=word[4],
@@ -688,8 +698,12 @@ class SupervisionSet(Serializable, AlgorithmMixin):
                             duration=word[3],
                             score=word[5],
                         )
-                        for word in reco_to_ctm[reco_id]
-                        if overspans(seg, TimeSpan(word[2], word[2] + word[3]))
+                        for word in words[left:right]
+                        if overspans(
+                            seg,
+                            TimeSpan(word[2], word[2] + word[3]),
+                            tolerance=tolerance,
+                        )
                         and (seg.channel == word[1] or not match_channel)
                     ]
                     num_overspanned += len(alignment)

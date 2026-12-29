@@ -217,6 +217,40 @@ def test_supervision_set_with_alignment_from_ctm_with_scores(
         assert type(seg) == SupervisionSegment
 
 
+def test_ctm_import_from_single_pass_supervisions(tmp_path):
+    ctm = tmp_path / "words.ctm"
+    ctm.write_text(
+        "rec 0 1.5 0.1 shared 0.9\n"
+        "rec 0 0.998 0.1 before\n"
+        "rec 0 0.999 0.1 left\n"
+        "rec 0 1.4 0.7 too-long\n"
+        "rec 1 1.5 0.1 other-channel\n"
+        "rec 0 2.001 0 right\n"
+        "rec 0 2.002 0 after\n"
+    )
+    segments = [
+        SupervisionSegment(id="a", recording_id="rec", start=1, duration=1),
+        SupervisionSegment(id="b", recording_id="rec", start=1.4, duration=0.3),
+    ]
+    result = SupervisionSet(iter(segments)).with_alignment_from_ctm(
+        ctm, match_channel=True
+    )
+    shared = AlignmentItem("shared", 1.5, 0.1, score=0.9)
+    assert list(result) == [
+        fastcopy(
+            segments[0],
+            alignment={
+                "word": [
+                    AlignmentItem("left", 0.999, 0.1),
+                    shared,
+                    AlignmentItem("right", 2.001, 0),
+                ]
+            },
+        ),
+        fastcopy(segments[1], alignment={"word": [shared]}),
+    ]
+
+
 def test_supervision_set_write_alignment_to_ctm(external_supervision_set, tmp_path):
     tmp_ctm_file = tmp_path / "alignment.ctm"
     external_supervision_set.write_alignment_to_ctm(tmp_ctm_file)
