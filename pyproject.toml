@@ -92,6 +92,7 @@ all = ["lhotse[dev]"]
 lint = ["black>=26.10.1", "isort>=9.0.2", "flake8>=7.4.1", "pre-commit>=4.6.2"]
 dev = ["lhotse[tests]", {include-group = "lint"}]
 ci = [
+    "av>=14; python_version == '3.11'",
     "torch==2.9.1; python_version == '3.11'",
     "torch==2.10.0; python_version == '3.12'",
     "torch==2.13.0; python_version == '3.13'",

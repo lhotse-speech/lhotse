@@ -67,8 +67,10 @@ def audio_backend(
     """
     previous = get_current_audio_backend()
     b = set_current_audio_backend(backend)
-    yield b
-    set_current_audio_backend(previous)
+    try:
+        yield b
+    finally:
+        set_current_audio_backend(previous)
 
 
 def get_current_audio_backend() -> "AudioBackend":
@@ -663,6 +665,46 @@ class TorchcodecBackend(AudioBackend):
         force_opus_sampling_rate: Optional[int] = None,
     ):
         return torchcodec_info(path_or_fd)
+
+
+class PyAVBackend(AudioBackend):
+    """Opt-in FFmpeg decoder with timestamp-based seeking for single-stream audio.
+
+    Select with ``audio_backend("PyAVBackend")``. Uses the native decoder rate
+    (48 kHz for Opus). Install with ``pip install av``.
+    """
+
+    def supports_info(self) -> bool:
+        return True
+
+    def info(
+        self,
+        path_or_fd: Union[Pathlike, FileObject],
+        force_opus_sampling_rate: Optional[int] = None,
+    ) -> "LibsndfileCompatibleAudioInfo":
+        from lhotse.audio.pyav import open_audio_stream, stream_length
+
+        with open_audio_stream(path_or_fd) as (_, stream):
+            frames = stream_length(stream)
+            if frames is None:
+                raise AudioLoadingError("Unknown audio stream duration")
+            return LibsndfileCompatibleAudioInfo(
+                channels=stream.channels,
+                frames=frames,
+                samplerate=stream.rate,
+                duration=frames / stream.rate,
+            )
+
+    def read_audio(
+        self,
+        path_or_fd: Union[Pathlike, FileObject],
+        offset: Seconds = 0.0,
+        duration: Optional[Seconds] = None,
+        force_opus_sampling_rate: Optional[int] = None,
+    ) -> Tuple[np.ndarray, int]:
+        from lhotse.audio.pyav import pyav_load
+
+        return pyav_load(path_or_fd, offset=offset, duration=duration)
 
 
 class AudioreadBackend(AudioBackend):

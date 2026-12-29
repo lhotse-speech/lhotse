@@ -36,6 +36,7 @@ def test_list_available_audio_backends():
         "FfmpegSubprocessOpusBackend",
         "FfmpegTorchaudioStreamerBackend",
         "LibsndfileBackend",
+        "PyAVBackend",
         "Sph2pipeSubprocessBackend",
         "TorchaudioDefaultBackend",
         "TorchaudioFFMPEGBackend",
@@ -341,3 +342,28 @@ def test_torchcodec_is_preferred_over_torchaudio(monkeypatch):
     assert TorchcodecBackend().handles_special_case(video_path)
     assert not TorchaudioFFMPEGBackend().handles_special_case(video_path)
     assert not FfmpegTorchaudioStreamerBackend().handles_special_case(BytesIO(b""))
+
+
+def test_pyav_aac_seek_preserves_timestamps():
+    av = pytest.importorskip("av")
+    rate = 48000
+    samples = np.zeros((1, 4 * rate), dtype=np.float32)
+    start = 2 * rate + rate // 4
+    samples[0, start + 725] = 0.9
+    encoded = BytesIO()
+    with av.open(encoded, mode="w", format="mp4") as output:
+        stream = output.add_stream("aac", rate=rate)
+        stream.layout = "mono"
+        frame = av.AudioFrame.from_ndarray(samples, format="fltp", layout="mono")
+        frame.sample_rate = rate
+        frame.pts = 0
+        output.mux(stream.encode(frame))
+        output.mux(stream.encode(None))
+
+    with lhotse.audio_backend("PyAVBackend"):
+        rec = Recording.from_bytes(encoded.getvalue(), recording_id="aac")
+        decoded = rec.load_audio(offset=start / rate, duration=0.5)
+    assert rec.num_samples == samples.shape[1]
+    assert decoded.shape == (1, rate // 2)
+    assert decoded.dtype == np.float32
+    assert np.argmax(np.abs(decoded[0])) == 725
