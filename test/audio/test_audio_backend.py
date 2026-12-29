@@ -36,6 +36,7 @@ def test_list_available_audio_backends():
         "FfmpegSubprocessOpusBackend",
         "FfmpegTorchaudioStreamerBackend",
         "LibsndfileBackend",
+        "PyAVBackend",
         "Sph2pipeSubprocessBackend",
         "TorchaudioDefaultBackend",
         "TorchaudioFFMPEGBackend",
@@ -205,6 +206,33 @@ def test_audio_info_from_bytes_io(backend):
         assert meta.channels == 1
 
 
+@pytest.mark.parametrize("operation", ["read_audio", "info"])
+def test_backend_fallback_restores_file_position(monkeypatch, operation):
+    def failed_probe(path_or_fd, **kwargs):
+        path_or_fd.read(12)
+        raise ValueError("Unrecognized format")
+
+    probe = LibsndfileBackend()
+    monkeypatch.setattr(probe, operation, failed_probe)
+    backend = CompositeAudioBackend([probe, LibsndfileBackend()])
+    path = Path("test/fixtures/mono_c0.wav")
+    with path.open("rb") as stream:
+        if operation == "info":
+            assert backend.info(stream) == LibsndfileBackend().info(path)
+        else:
+            audio, rate = backend.read_audio(stream)
+            expected, expected_rate = LibsndfileBackend().read_audio(path)
+            assert rate == expected_rate
+            np.testing.assert_array_equal(audio, expected)
+
+
+def test_closed_stream_reports_audio_loading_error():
+    stream = BytesIO()
+    stream.close()
+    with pytest.raises(AudioLoadingError, match="Cannot access"):
+        CompositeAudioBackend([LibsndfileBackend()]).read_audio(stream)
+
+
 @pytest.mark.skipif(not is_torchcodec_available(), reason="Requires torchcodec")
 @pytest.mark.parametrize(
     "path",
@@ -341,3 +369,28 @@ def test_torchcodec_is_preferred_over_torchaudio(monkeypatch):
     assert TorchcodecBackend().handles_special_case(video_path)
     assert not TorchaudioFFMPEGBackend().handles_special_case(video_path)
     assert not FfmpegTorchaudioStreamerBackend().handles_special_case(BytesIO(b""))
+
+
+def test_pyav_aac_seek_preserves_timestamps():
+    av = pytest.importorskip("av")
+    rate = 48000
+    samples = np.zeros((1, 4 * rate), dtype=np.float32)
+    start = 2 * rate + rate // 4
+    samples[0, start + 725] = 0.9
+    encoded = BytesIO()
+    with av.open(encoded, mode="w", format="mp4") as output:
+        stream = output.add_stream("aac", rate=rate)
+        stream.layout = "mono"
+        frame = av.AudioFrame.from_ndarray(samples, format="fltp", layout="mono")
+        frame.sample_rate = rate
+        frame.pts = 0
+        output.mux(stream.encode(frame))
+        output.mux(stream.encode(None))
+
+    with lhotse.audio_backend("PyAVBackend"):
+        rec = Recording.from_bytes(encoded.getvalue(), recording_id="aac")
+        decoded = rec.load_audio(offset=start / rate, duration=0.5)
+    assert rec.num_samples == samples.shape[1]
+    assert decoded.shape == (1, rate // 2)
+    assert decoded.dtype == np.float32
+    assert np.argmax(np.abs(decoded[0])) == 725

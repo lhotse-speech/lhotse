@@ -394,17 +394,17 @@ class MixedCut(Cut):
         first_idx, first_cut = tracks_with_attr[0]
         manifest = getattr(first_cut, name)
 
-        # Multiple tracks with the attribute: only supported for Recording-type.
+        # Load each audio track through its cut so padding preserves the crop,
+        # channel selection and alignment of custom recordings.
+        if isinstance(manifest, Recording) and not manifest.has_video:
+            return self._load_custom_recording(name, tracks_with_attr)
+
         if len(tracks_with_attr) > 1:
-            if isinstance(manifest, Recording):
-                return self._load_custom_recording_multi_track(name, tracks_with_attr)
             raise ValueError(
                 f"This MixedCut has {len(tracks_with_attr)} non-padding tracks "
                 f"with a custom attribute '{name}'. Mixing custom attributes is only "
                 f"supported for Recording-type attributes. Problematic cut:\n{self}"
             )
-
-        # Single track with the attribute — existing behavior.
 
         # Check if the corresponding manifest for 'load_something' is of type
         # Array; if yes, just return the loaded data.
@@ -417,8 +417,7 @@ class MixedCut(Cut):
         left_padding = self.tracks[first_idx].offset
         padded_duration = self.duration
 
-        # Then, check if it's a Recording. In that case we convert it to a cut,
-        # leverage existing padding methods, and load padded audio data.
+        # For video recordings, load just the audio stream as before.
         if isinstance(manifest, Recording):
             return (
                 manifest.to_cut()
@@ -447,17 +446,14 @@ class MixedCut(Cut):
             pad_value=pad_value,
         )
 
-    def _load_custom_recording_multi_track(
+    def _load_custom_recording(
         self,
         name: str,
         tracks_with_attr: list,
     ) -> np.ndarray:
         """
-        Load and combine audio from a custom Recording attribute across multiple
-        tracks. This handles the case where a MixedCut was created via
-        :meth:`Cut.append` and each constituent cut has its own custom Recording
-        (e.g., ``target_audio`` at a potentially different sampling rate than the
-        main recording).
+        Place custom audio from padded or appended cuts on the mixed timeline.
+        The custom recording may use a different sampling rate than the main audio.
         """
         first_idx, first_cut = tracks_with_attr[0]
         first_audio = first_cut.load_custom(name)
@@ -479,7 +475,7 @@ class MixedCut(Cut):
 
         audio = mixer.mixed_audio
 
-        # Fix off-by-one due to float arithmetic, same as in load_audio().
+        # The mixer accounts for track offsets. Add trailing padding here.
         expected_num_samples = compute_num_samples(self.duration, custom_sr)
         tol_samples = compute_num_samples(
             get_audio_duration_mismatch_tolerance(), custom_sr
@@ -487,7 +483,7 @@ class MixedCut(Cut):
         num_samples_diff = audio.shape[1] - expected_num_samples
         if 0 < num_samples_diff < tol_samples:
             audio = audio[:, :expected_num_samples]
-        if -tol_samples < num_samples_diff < 0:
+        elif num_samples_diff < 0:
             audio = np.pad(audio, [(0, 0), (0, -num_samples_diff)])
 
         return audio

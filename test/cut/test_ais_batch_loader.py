@@ -279,6 +279,71 @@ class TestAISBatchLoaderCall:
             assert cut.recording.sources[0].type == "memory"
             assert isinstance(cut.recording.sources[0].source, bytes)
 
+    @pytest.mark.parametrize("mixed", [True, False])
+    def test_batch_only_fetches_whole_recordings(
+        self, mock_aistore_client, cut_with_url_recording, mixed
+    ):
+        loader = AISBatchLoader()
+        loader._client, batch = mock_aistore_client
+        whole = cut_with_url_recording
+        recording = whole.recording.copy_with(
+            id="long",
+            sources=[AudioSource("url", [0], "ais://mybucket/long.wav")],
+        )
+        crop = recording.to_cut().truncate(offset=1, duration=2)
+        crop.target = recording
+        crop.reference = recording.copy_with(
+            sources=[AudioSource("url", [0], "ais://mybucket/reference.wav")]
+        )
+        crop.reference_unaligned = True
+        if mixed:
+            cuts = CutSet.from_cuts([crop.append(whole)])
+        else:
+            cuts = CutSet.from_cuts([crop.pad(duration=10), whole.pad(duration=12)])
+        assert loader(cuts) is cuts
+        assert batch.add.call_count == 2
+        assert crop.recording.sources[0].type == "url"
+        assert crop.target.sources[0].type == "url"
+        assert crop.reference.sources[0].source == b"dummy_content_0"
+        assert whole.recording.sources[0].source == b"dummy_content_1"
+
+    @pytest.mark.parametrize("content", [b"audio", None])
+    def test_shared_recording_fetched_once(
+        self, mock_aistore_client, cut_with_url_recording, content
+    ):
+        loader = AISBatchLoader(skip_failed_fetches=True)
+        loader._client, batch = mock_aistore_client
+        batch.get.side_effect = lambda: iter([(None, content)])
+        cut = cut_with_url_recording
+        cuts = CutSet.from_cuts([cut, cut.with_id("repeat")])
+        fetched = loader(cuts)
+        batch.add.assert_called_once()
+        if content is None:
+            assert len(fetched) == 0
+        else:
+            assert list(fetched.ids) == [cut.id, "repeat"]
+            for item in fetched:
+                assert item.recording.sources == [AudioSource("memory", [0], content)]
+
+    def test_partial_recording_with_archive_member(
+        self, mock_aistore_client, cut_with_url_recording
+    ):
+        loader = AISBatchLoader()
+        loader._client, batch = mock_aistore_client
+        sources = [
+            AudioSource("url", [0], "ais://mybucket/long.wav"),
+            AudioSource("url", [1], "ais://mybucket/audio.tar/member.wav"),
+        ]
+        recording = cut_with_url_recording.recording.copy_with(
+            sources=sources, channel_ids=[0, 1]
+        )
+        crop = recording.to_cut().truncate(duration=1)
+        loader(CutSet.from_cuts([crop]))
+        batch.add.assert_called_once()
+        assert batch.add.call_args.kwargs["archpath"] == "member.wav"
+        assert sources[0].source == "ais://mybucket/long.wav"
+        assert sources[1].source == b"dummy_content_0"
+
     @patch("lhotse.ais.batch_loader.get_aistore_client")
     def test_processes_features(
         self, mock_get_client, mock_aistore_client, cut_with_features

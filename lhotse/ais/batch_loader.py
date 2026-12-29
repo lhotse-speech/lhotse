@@ -1,20 +1,26 @@
 import io
 import logging
 from functools import lru_cache
-from typing import Any, Optional
-
-# Get a logger instance for this module
-logger = logging.getLogger(__name__)
+from typing import Any, Iterator, Optional
 
 from lhotse.array import Array, TemporalArray
 from lhotse.audio.recording import Recording
-from lhotse.audio.source import resolve_s3_to_local_mirror
-from lhotse.cut import CutSet
+from lhotse.audio.source import (
+    AudioSource,
+    resolve_s3_to_local_mirror,
+    supports_audio_range_reads,
+)
+from lhotse.cut import Cut, CutSet, MixedCut
+from lhotse.cut.mixed import _get_audible_tracks
 from lhotse.features.base import Features
 from lhotse.image import Image
 from lhotse.indexing import read_tar_member_at
 from lhotse.serialization import get_aistore_client
 from lhotse.utils import is_module_available, is_valid_url
+
+logger = logging.getLogger(__name__)
+
+_BatchItem = AudioSource | Array | Features | Image
 
 # Mapping between Lhotse file storage types and in-memory equivalents.
 FILE_TO_MEMORY_TYPE = {
@@ -38,13 +44,71 @@ def _shar_ptr_payload_memory_type(payload: bytes) -> str:
     return "memory_npy" if payload[:6] == b"\x93NUMPY" else "memory_lilcom"
 
 
+def _iter_batch_items(cut: Cut) -> Iterator[_BatchItem]:
+    """Yield one fetch target per source or array, leaving range reads to the decoder."""
+    if isinstance(cut, MixedCut):
+        # Each track has its own offset and duration in its parent recording.
+        for track in _get_audible_tracks(cut):
+            yield from _iter_batch_items(track.cut)
+        return
+
+    for key, manifest in cut.iter_data():
+        if isinstance(manifest, Recording):
+            # Unaligned custom recordings are always loaded in full by load_custom().
+            unaligned = key != "recording" and (cut.custom or {}).get(
+                f"{key}_unaligned"
+            )
+            partial = not unaligned and (
+                cut.start != 0 or not manifest._is_full_duration(cut.duration)
+            )
+            for source in manifest.sources:
+                if (
+                    partial
+                    and not source.has_video
+                    and source.type == "url"
+                    and supports_audio_range_reads(str(source.source))
+                ):
+                    continue
+                yield source
+        elif isinstance(manifest, TemporalArray):
+            yield manifest.array
+        else:
+            yield manifest
+
+
+def _batch_location(item: _BatchItem) -> tuple[str, Optional[tuple[int, int]]]:
+    """Resolve the object path and optional Shar byte range without contacting AIS."""
+    if isinstance(item, AudioSource):
+        if item.type == "url":
+            return resolve_s3_to_local_mirror(str(item.source)), None
+        if item.type != "shar_ptr":
+            return "", None
+        pointer = item.source
+    elif item.storage_type == "shar_ptr_array":
+        pointer = item.storage_key
+    elif isinstance(item.storage_key, bytes):
+        return "", None
+    else:
+        return f"{item.storage_path}/{item.storage_key}", None
+
+    from lhotse.shar.lazy_pointer import decode_pointer_with_name, resolve_pointer_path
+
+    path, start, end, expected_name = decode_pointer_with_name(pointer)
+    # Only the Shar reader can validate the member name and handle local mirrors.
+    if expected_name is not None or resolve_pointer_path(path) != path:
+        return "", None
+    return path, (start, end)
+
+
 class AISBatchLoaderError(Exception):
     """Base exception for AISBatchLoader operations."""
 
 
 class AISBatchLoader:
     """
-    Loads all data referenced by a :class:`CutSet` in a single AIStore Get-Batch call.
+    Loads data referenced by a :class:`CutSet` in a single AIStore Get-Batch call.
+    For short cuts from range-readable objects, the decoder fetches the requested
+    audio during loading. Whole recordings and archive members remain batched.
 
     The loader optimizes I/O by aggregating all object URLs from a CutSet and requesting
     them together. It offloads archive extraction and data slicing to AIStore, avoiding
@@ -223,13 +287,13 @@ class AISBatchLoader:
 
     def __call__(self, cuts: CutSet) -> CutSet:
         """
-        Fetch all data referenced by a CutSet in one AIStore batch operation.
+        Fetch eligible data referenced by a CutSet in one AIStore batch operation.
 
         Args:
             cuts: A non-lazy CutSet representing a single batch of data.
 
         Returns:
-            The same CutSet object with all manifests updated to reference in-memory data.
+            The same CutSet with fetched items updated to reference in-memory data.
 
         Raises:
             ValueError: If the input CutSet is lazy.
@@ -269,28 +333,28 @@ class AISBatchLoader:
         ) and self._aistore_byte_range_supported()
 
         # Per-call fallback queue: each entry is
-        # ``(manifest_idx_in_manifest_list, bck, provider, obj_name, offset, length)``.
+        # ``(manifest_idx, bck, provider, obj_name, offset, length)``.
         # Drained below via per-object ``Object.get_reader(byte_range=…)``.
         shar_ptr_fallback: list[tuple[int, str, str, str, int, int]] = []
 
-        # Collect all URLs for get-batch and track which manifests have URLs
-        # plus a parallel list of (cut_idx, has_url) so we can drop entire
-        # cuts whose manifests failed to fetch when ``skip_failed_fetches``
-        # is on.
-        manifest_list = []
-        manifest_cut_idx: list[int] = []
+        # Tracks and cuts can share the same mutable source or array. Fetch
+        # and update it once, and remember every cut affected by a failed fetch.
+        scheduled: dict[int, tuple[_BatchItem, list[int]]] = {}
         for cut_idx, cut in enumerate(cuts):
-            for _, manifest in cut.iter_data():
-                manifest_idx = len(manifest_list)
-                has_url = self._collect_manifest_urls(
+            for manifest in _iter_batch_items(cut):
+                key = id(manifest)
+                if key in scheduled:
+                    _, cut_indices = scheduled[key]
+                    cut_indices.append(cut_idx)
+                    continue
+                if self._collect_manifest_urls(
                     manifest,
                     batch,
                     shar_ptr_uses_batch=shar_ptr_uses_batch,
                     shar_ptr_fallback=shar_ptr_fallback,
-                    manifest_idx=manifest_idx,
-                )
-                manifest_list.append((manifest, has_url))
-                manifest_cut_idx.append(cut_idx)
+                    manifest_idx=len(scheduled),
+                ):
+                    scheduled[key] = manifest, [cut_idx]
 
         # Execute batch request
         from aistore.sdk.errors import AISError
@@ -298,7 +362,7 @@ class AISBatchLoader:
 
         # No AIS-backed objects in this CutSet (e.g. all data lives on a non-AIS
         # filesystem). Skip the batch call entirely to avoid spurious warnings.
-        if not any(has_url for _, has_url in manifest_list):
+        if not scheduled:
             return cuts
 
         # Index map for the fallback path: manifest_idx → content (or None on
@@ -346,12 +410,6 @@ class AISBatchLoader:
         except (AttributeError, TypeError):
             saved_requests_list = []
 
-        moss_manifest_indices = {
-            mi
-            for mi, (_, has_url) in enumerate(manifest_list)
-            if has_url and mi not in shar_ptr_content
-        }
-
         # Generator that mimics ``batch.get()``'s ``(moss_in, content)`` yield
         # contract by issuing one per-object Get instead. Used both as an
         # opt-in primary path (``force_individual=True``) and as the
@@ -386,7 +444,7 @@ class AISBatchLoader:
                             f"Sequential GET fallback failed for {obj_name_}"
                         ) from ex
 
-        if not moss_manifest_indices:
+        if len(shar_ptr_content) == len(scheduled):
             # Only shar_ptr fallback entries — nothing to ask MOSS for.
             batch_result = iter(())
         elif self.force_individual:
@@ -413,18 +471,11 @@ class AISBatchLoader:
         failed_cut_indices: set[int] = set()
         request_idx = 0
         batch_stream_failed = False
-        for mi, (manifest, has_url) in enumerate(manifest_list):
-            if has_url:
-                # shar_ptr entries that took the byte-range fallback don't
-                # consume from ``batch_result``; their content is already in
-                # ``shar_ptr_content``.
-                if mi in shar_ptr_content:
-                    content = shar_ptr_content[mi]
-                    if content is None:
-                        failed_cut_indices.add(manifest_cut_idx[mi])
-                    else:
-                        self._inject_data_into_manifest(manifest, content)
-                    continue
+        for mi, (manifest, cut_indices) in enumerate(scheduled.values()):
+            if mi in shar_ptr_content:
+                # Individual Shar reads do not consume a response from the batch.
+                content = shar_ptr_content[mi]
+            else:
                 info = None
                 content = None
 
@@ -494,13 +545,12 @@ class AISBatchLoader:
                                 f"Direct API fallback failed for {obj_name_}"
                             ) from ex
 
-                if content is None:
-                    # Per-object fetch failed and skip_failed_fetches is on:
-                    # mark the parent cut for removal and skip injection.
-                    failed_cut_indices.add(manifest_cut_idx[mi])
-                else:
-                    self._inject_data_into_manifest(manifest, content)
                 request_idx += 1
+
+            if content is None:
+                failed_cut_indices.update(cut_indices)
+            else:
+                self._inject_data_into_manifest(manifest, content)
 
         if failed_cut_indices:
             survivors = [c for i, c in enumerate(cuts) if i not in failed_cut_indices]
@@ -516,148 +566,47 @@ class AISBatchLoader:
 
     @staticmethod
     def _cuts_have_ais_data(cuts: CutSet) -> bool:
-        """Return True iff any manifest in ``cuts`` is served from AIStore.
-
-        Mirrors the detection conditions in :meth:`_collect_manifest_urls` but
-        without touching ``self.client`` or a ``Batch`` — used to short-circuit
-        :meth:`__call__` when the CutSet has no AIS-backed data, so
-        loaders constructed in environments where AIStore isn't configured
-        still pass cuts through unchanged.
-        """
-        from lhotse.shar.lazy_pointer import (
-            decode_pointer_with_name,
-            resolve_pointer_path,
+        """Avoid initializing the AIS client when no item needs a batch fetch."""
+        return any(
+            is_valid_url(_batch_location(item)[0])
+            for cut in cuts
+            for item in _iter_batch_items(cut)
         )
-
-        def _shar_ptr_is_url(pointer: str) -> bool:
-            tar_path, _, _, expected_name = decode_pointer_with_name(pointer)
-            return (
-                expected_name is None
-                and is_valid_url(tar_path)
-                and resolve_pointer_path(tar_path) == tar_path
-            )
-
-        for cut in cuts:
-            for _, manifest in cut.iter_data():
-                if isinstance(manifest, Recording):
-                    for source in manifest.sources:
-                        if source.type == "url" and is_valid_url(source.source):
-                            source_uri = str(source.source)
-                            if resolve_s3_to_local_mirror(source_uri) == source_uri:
-                                return True
-                        if source.type == "shar_ptr" and _shar_ptr_is_url(
-                            source.source
-                        ):
-                            return True
-                elif isinstance(manifest, TemporalArray):
-                    inner = manifest.array
-                    if inner.storage_type == "shar_ptr_array":
-                        if _shar_ptr_is_url(inner.storage_key):
-                            return True
-                    elif is_valid_url(f"{inner.storage_path}/{inner.storage_key}"):
-                        return True
-                elif isinstance(manifest, (Array, Features, Image)):
-                    if manifest.storage_type == "shar_ptr_array":
-                        if _shar_ptr_is_url(manifest.storage_key):
-                            return True
-                    elif is_valid_url(
-                        f"{manifest.storage_path}/{manifest.storage_key}"
-                    ):
-                        return True
-        return False
 
     def _collect_manifest_urls(
         self,
-        manifest: Any,
+        manifest: _BatchItem,
         batch: Any,
         *,
         shar_ptr_uses_batch: bool,
         shar_ptr_fallback: list,
         manifest_idx: int,
     ) -> bool:
-        """
-        Add all URLs referenced in a manifest to the batch.
-
-        ``shar_ptr`` entries are routed to ``batch`` when the SDK supports
-        byte-range adds (``shar_ptr_uses_batch=True``); otherwise the request
-        is queued in ``shar_ptr_fallback`` so :meth:`__call__` can drain it via
-        per-object byte-range gets. Either way the manifest is reported as
-        having a URL (return value ``True``).
-
-        Returns:
-            True if the manifest's data was scheduled for fetch (batch or
-            fallback), False otherwise.
-        """
-        if isinstance(manifest, Recording):
-            for source in manifest.sources:
-                if source.type == "url":
-                    source_uri = str(source.source)
-                    resolved = resolve_s3_to_local_mirror(source_uri)
-                    if resolved != source_uri:
-                        source.source = resolved
-                        continue
-                    self._add_url_to_batch(source_uri, batch)
-                    return True
-                if source.type == "shar_ptr":
-                    if self._add_shar_ptr_to_batch(
-                        source.source,
-                        batch,
-                        shar_ptr_uses_batch=shar_ptr_uses_batch,
-                        shar_ptr_fallback=shar_ptr_fallback,
-                        manifest_idx=manifest_idx,
-                    ):
-                        return True
+        """Schedule a whole object or a Shar range, returning False for local data."""
+        path, byte_range = _batch_location(manifest)
+        if not is_valid_url(path):
+            if isinstance(manifest, AudioSource) and manifest.type == "url":
+                manifest.source = path
             return False
-
-        elif isinstance(manifest, TemporalArray):
-            # TemporalArray wraps an Array, so we need to access the inner array
-            inner_array = manifest.array
-            if inner_array.storage_type == "shar_ptr_array":
-                if self._add_shar_ptr_to_batch(
-                    inner_array.storage_key,
-                    batch,
-                    shar_ptr_uses_batch=shar_ptr_uses_batch,
-                    shar_ptr_fallback=shar_ptr_fallback,
-                    manifest_idx=manifest_idx,
-                ):
-                    return True
-                return False
-            if inner_array.storage_type not in FILE_TO_MEMORY_TYPE:
-                raise AISBatchLoaderError(
-                    f"Unsupported storage type '{inner_array.storage_type}'. "
-                    f"Supported types: {list(FILE_TO_MEMORY_TYPE.keys())}"
-                )
-
-            obj_path = f"{inner_array.storage_path}/{inner_array.storage_key}"
-            if is_valid_url(obj_path):
-                self._add_url_to_batch(obj_path, batch)
-                return True
-            return False
-
-        elif isinstance(manifest, (Array, Features, Image)):
-            if manifest.storage_type == "shar_ptr_array":
-                if self._add_shar_ptr_to_batch(
-                    manifest.storage_key,
-                    batch,
-                    shar_ptr_uses_batch=shar_ptr_uses_batch,
-                    shar_ptr_fallback=shar_ptr_fallback,
-                    manifest_idx=manifest_idx,
-                ):
-                    return True
-                return False
-            if manifest.storage_type not in FILE_TO_MEMORY_TYPE:
-                raise AISBatchLoaderError(
-                    f"Unsupported storage type '{manifest.storage_type}'. "
-                    f"Supported types: {list(FILE_TO_MEMORY_TYPE.keys())}"
-                )
-
-            obj_path = f"{manifest.storage_path}/{manifest.storage_key}"
-            if is_valid_url(obj_path):
-                self._add_url_to_batch(obj_path, batch)
-                return True
-            return False
-
-        return False
+        if byte_range is not None:
+            return self._add_shar_ptr_to_batch(
+                path,
+                byte_range,
+                batch,
+                shar_ptr_uses_batch=shar_ptr_uses_batch,
+                shar_ptr_fallback=shar_ptr_fallback,
+                manifest_idx=manifest_idx,
+            )
+        if (
+            not isinstance(manifest, AudioSource)
+            and manifest.storage_type not in FILE_TO_MEMORY_TYPE
+        ):
+            raise AISBatchLoaderError(
+                f"Unsupported storage type '{manifest.storage_type}'. "
+                f"Supported types: {list(FILE_TO_MEMORY_TYPE.keys())}"
+            )
+        self._add_url_to_batch(path, batch)
+        return True
 
     @staticmethod
     @lru_cache(maxsize=2)
@@ -707,7 +656,8 @@ class AISBatchLoader:
 
     def _add_shar_ptr_to_batch(
         self,
-        pointer: str,
+        tar_path: str,
+        byte_range: tuple[int, int],
         batch: Any,
         *,
         shar_ptr_uses_batch: bool,
@@ -725,23 +675,13 @@ class AISBatchLoader:
 
         Returns True iff the pointer was successfully scheduled (either path).
         """
-        from lhotse.shar.lazy_pointer import (
-            decode_pointer_with_name,
-            resolve_pointer_path,
-        )
-
-        tar_path, offset, end_offset, expected_name = decode_pointer_with_name(pointer)
-        if expected_name is not None or resolve_pointer_path(tar_path) != tar_path:
-            return False
-        if not is_valid_url(tar_path):
-            return False
-
         from aistore.sdk.utils import parse_url
 
         provider, bck_name, obj_name = parse_url(tar_path)
         if not (provider and bck_name and obj_name):
             return False
 
+        offset, end_offset = byte_range
         length = end_offset - offset
         if shar_ptr_uses_batch:
             self._append_moss_in(
@@ -835,27 +775,13 @@ class AISBatchLoader:
         else:
             batch.add(obj, archpath=archpath)
 
-    def _inject_data_into_manifest(self, manifest: Any, content: bytes) -> None:
+    def _inject_data_into_manifest(self, manifest: _BatchItem, content: bytes) -> None:
         """Replace manifest storage references with in-memory content."""
-        if isinstance(manifest, Recording):
-            for source in manifest.sources:
-                if source.type == "shar_ptr":
-                    content = _extract_shar_pointer_payload(content)
-                source.type = "memory"
-                source.source = content
-
-        elif isinstance(manifest, TemporalArray):
-            # TemporalArray wraps an Array, so update the inner array
-            inner_array = manifest.array
-            if inner_array.storage_type == "shar_ptr_array":
-                payload = _extract_shar_pointer_payload(content)
-                inner_array.storage_type = _shar_ptr_payload_memory_type(payload)
-                inner_array.storage_path = ""
-                inner_array.storage_key = payload
-            else:
-                inner_array.storage_type = FILE_TO_MEMORY_TYPE[inner_array.storage_type]
-                inner_array.storage_path = ""
-                inner_array.storage_key = content
+        if isinstance(manifest, AudioSource):
+            if manifest.type == "shar_ptr":
+                content = _extract_shar_pointer_payload(content)
+            manifest.type = "memory"
+            manifest.source = content
 
         elif isinstance(manifest, (Array, Features, Image)):
             if manifest.storage_type == "shar_ptr_array":

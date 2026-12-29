@@ -1,6 +1,7 @@
 from .clipping import Clipping
 from .common import AugmentFn
 from .compress import Compress
+from .downmix import Downmix
 from .loudness import LoudnessNormalization
 from .rir import ReverbWithImpulseResponse
 from .torchaudio import *

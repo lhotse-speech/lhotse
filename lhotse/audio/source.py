@@ -1,11 +1,12 @@
 import io
 import os
 import warnings
+from contextlib import contextmanager
 from dataclasses import dataclass
 from io import BytesIO, FileIO
 from pathlib import Path, PurePosixPath
 from subprocess import PIPE, run
-from typing import List, Optional, Tuple, Union
+from typing import Iterator, List, Optional, Tuple, Union
 from urllib.parse import unquote, urlsplit
 
 import numpy as np
@@ -17,14 +18,20 @@ from lhotse.audio.backend import (
     torchaudio_ffmpeg_backend_available,
     torchcodec_load_video,
 )
+from lhotse.audio.range_reader import (
+    CachedRangeReader,
+    open_audio_range,
+)
 from lhotse.audio.utils import (
+    AudioLoadingError,
     DurationMismatchError,
     VideoInfo,
     VideoLoadingError,
+    audio_url_for_display,
     get_audio_duration_mismatch_tolerance,
 )
 from lhotse.caching import AudioCache
-from lhotse.serialization import open_best
+from lhotse.serialization import get_current_io_backend, open_best
 from lhotse.utils import (
     Pathlike,
     Seconds,
@@ -32,9 +39,10 @@ from lhotse.utils import (
     compute_num_samples,
     fastcopy,
     is_torchcodec_available,
+    is_valid_url,
 )
 
-PathOrFilelike = Union[str, BytesIO, FileIO]
+PathOrFilelike = Union[str, BytesIO, FileIO, CachedRangeReader]
 
 
 _S3_LOCAL_MIRROR_ROOTS_ENV = "LHOTSE_S3_LOCAL_MIRROR_ROOTS"
@@ -81,6 +89,91 @@ def resolve_s3_to_local_mirror(source: str) -> str:
     return source
 
 
+def supports_audio_range_reads(url: str) -> bool:
+    """Only standalone objects expose the encoded audio at its own byte offsets."""
+    if not is_valid_url(url) or url.endswith((".gz", ".bz2", ".xz", ".zst")):
+        return False
+    if any(f"{suffix}/" in url for suffix in (*_TAR_ARCHIVE_SUFFIXES, ".tgz")):
+        return False
+    return get_current_io_backend().supports_range_reads(url)
+
+
+def _warn_full_download(
+    url: str,
+    offset: Seconds,
+    duration: Optional[Seconds],
+    size: int,
+    num_pages: Optional[int] = None,
+) -> None:
+    if num_pages is None:
+        reason = "Byte ranges are unavailable for this URL."
+        if not AudioCache.enabled():
+            reason += " Use lhotse.set_caching_enabled(True) to cache repeated reads."
+    elif num_pages == 1:
+        reason = "The file fits in a single byte range."
+    else:
+        reason = (
+            f"The decoder needed all {num_pages} pages. "
+            "For large recordings, check the file's seek index."
+        )
+    length = "to end" if duration is None else f"{duration}s"
+    # A fresh registry reports repeated downloads without retaining every URL
+    # and timestamp in the module's warning registry for the life of the worker.
+    warnings.warn_explicit(
+        f"Partial audio read of {audio_url_for_display(url)} "
+        f"(offset={offset}s, duration={length}) fetched the entire file "
+        f"(100%, {size} bytes). {reason}",
+        category=UserWarning,
+        filename=__file__,
+        lineno=_warn_full_download.__code__.co_firstlineno,
+        module=__name__,
+    )
+
+
+@contextmanager
+def _open_url(
+    url: str, *, offset: Seconds, duration: Optional[Seconds]
+) -> Iterator[PathOrFilelike]:
+    """Use a local mirror, cached file or byte ranges before downloading a URL."""
+    path = resolve_s3_to_local_mirror(url)
+    if not is_valid_url(path) and Path(path).is_file():
+        yield path
+        return
+
+    data = AudioCache.try_cache(url)
+    if data is not None:
+        yield BytesIO(data)
+        return
+
+    partial = offset != 0.0 or duration is not None
+    if partial and supports_audio_range_reads(path):
+        with open_audio_range(path) as reader:
+            try:
+                yield reader
+            finally:
+                if reader.fetched_entire_file:
+                    _warn_full_download(
+                        url,
+                        offset=offset,
+                        duration=duration,
+                        size=reader.size,
+                        num_pages=reader.num_fetched_pages,
+                    )
+        return
+
+    try:
+        with open_best(path, "rb") as stream:
+            data = stream.read()
+    except (OSError, ValueError) as exc:
+        raise AudioLoadingError(
+            f"Failed to read audio from {audio_url_for_display(path)}: {exc}"
+        ) from exc
+    AudioCache.add_to_cache(url, data)
+    if partial:
+        _warn_full_download(url, offset=offset, duration=duration, size=len(data))
+    yield BytesIO(data)
+
+
 @dataclass
 class AudioSource:
     """
@@ -89,10 +182,12 @@ class AudioSource:
 
     type: str
     """
-    The type of audio source. Supported types are:
+    The following source types are supported.
+
     - 'file' (supports most standard audio encodings, possibly multi-channel)
     - 'command' [unix pipe] (supports most standard audio encodings, possibly multi-channel)
-    - 'url' (any URL type that is supported by "smart_open" library, e.g. http/https/s3/gcp/azure/etc.)
+    - 'url' (a URI handled by the selected I/O backend, with automatic
+      byte-range reads for partial audio when supported)
     - 'memory' (any format, read from a binary string attached to 'source' member of AudioSource)
     - 'shar' (indicates a placeholder that will be filled later when using Lhotse Shar data format)
     - 'shar_ptr' (a lazy pointer into a Shar tar shard; resolved by seek+read at load time;
@@ -141,14 +236,13 @@ class AudioSource:
         :param force_opus_sampling_rate: This parameter is only used when we detect an OPUS file.
             It will tell ffmpeg to resample OPUS to this sampling rate.
         """
-        source = self._prepare_for_reading(offset=offset, duration=duration)
-
-        samples, sampling_rate = read_audio(
-            source,
-            offset=offset,
-            duration=duration,
-            force_opus_sampling_rate=force_opus_sampling_rate,
-        )
+        with self._open_for_reading(offset=offset, duration=duration) as source:
+            samples, sampling_rate = read_audio(
+                source,
+                offset=offset,
+                duration=duration,
+                force_opus_sampling_rate=force_opus_sampling_rate,
+            )
 
         # explicit sanity check for duration as soundfile does not complain here
         if duration is not None:
@@ -320,12 +414,13 @@ class AudioSource:
             f"source='{self.source if isinstance(self.source, str) else '<binary-data>'}')"
         )
 
-    def _prepare_for_reading(
+    @contextmanager
+    def _open_for_reading(
         self, offset: Seconds, duration: Optional[Seconds]
-    ) -> PathOrFilelike:
+    ) -> Iterator[PathOrFilelike]:
         """
         Validates `self.type` and prepares the actual source for audio reading.
-        Returns either a path or a file-like object opened in binary mode,
+        Yields either a path or a file-like object opened in binary mode,
         that can be handled by :func:`lhotse.audio.backend.read_audio`.
         """
         assert self.type in (
@@ -358,25 +453,9 @@ class AudioSource:
             source = BytesIO(audio_bytes)
 
         elif self.type == "url":
-
-            source = resolve_s3_to_local_mirror(str(source))
-
-            if offset != 0.0 or duration is not None and not AudioCache.enabled():
-                warnings.warn(
-                    "You requested a subset of a recording that is read from URL. "
-                    "Expect large I/O overhead if you are going to read many chunks like these, "
-                    "since every time we will download the whole file rather than its subset."
-                    "You can use `lhotse.set_caching_enabled(True)` to mitigate the overhead."
-                )
-
-            # Let's assume 'self.source' is url to unchangeable file,
-            # never a microphone-stream or a live-stream.
-            audio_bytes = AudioCache.try_cache(self.source)
-            if not audio_bytes:
-                with open_best(source, "rb") as f:
-                    audio_bytes = f.read()
-                AudioCache.add_to_cache(self.source, audio_bytes)
-            source = BytesIO(audio_bytes)
+            with _open_url(str(source), offset=offset, duration=duration) as stream:
+                yield stream
+            return
 
         elif self.type == "memory":
 
@@ -403,7 +482,14 @@ class AudioSource:
                 AudioCache.add_to_cache(self.source, audio_bytes)
             source = BytesIO(audio_bytes)
 
-        return source
+        yield source
+
+    def _read_bytes(self) -> bytes:
+        """Return the encoded audio without applying recording transforms."""
+        with self._open_for_reading(offset=0, duration=None) as source:
+            if isinstance(source, (str, Path)):
+                return Path(source).read_bytes()
+            return source.read()
 
     def _get_format(self) -> str:
         """Get format for the audio source.

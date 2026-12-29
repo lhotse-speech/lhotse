@@ -642,3 +642,19 @@ def test_recording_to_dict_with_transform_dict():
     serialized = recording.to_dict()
     recording_restored = Recording.from_dict(serialized)
     assert recording == recording_restored
+
+
+@pytest.mark.parametrize("recording_id", ["recording-1", "recording-2"])
+def test_lazy_downmix(recording_set, recording_id):
+    original = recording_set[recording_id]
+    mono = original.to_mono()
+    assert mono.id == original.id
+    assert mono.channel_ids == [0]
+    assert original.channel_ids == [0, 1]
+    assert original.transforms is None
+    assert mono == Recording.from_dict(mono.to_dict())
+    expected = original.load_audio().mean(axis=0, keepdims=True)
+    cut = mono.to_cut()
+    np.testing.assert_array_equal(cut.load_audio(), expected)
+    np.testing.assert_array_equal(cut.mix(cut).load_audio(), 2 * expected)
+    np.testing.assert_array_equal(mono.move_to_memory().load_audio(), expected)

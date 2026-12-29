@@ -54,6 +54,7 @@ from lhotse.serialization import (
     deserialize_item,
     extension_contains,
     open_best,
+    open_seekable,
 )
 from lhotse.utils import Pathlike, is_valid_url
 
@@ -774,23 +775,10 @@ class LazyShuffledRange:
 
 
 def _open_for_indexed_read(path: Pathlike):
-    """Open *path* in a way that supports ``seek()``.
-
-    * Local files: regular binary file via :func:`open_best`.
-    * Remote URLs (``ais://`` / ``s3://`` / etc.):
-      :class:`lhotse.ais.AISRangeReader` backed by AIStore HTTP byte-range
-      GETs. Required because the ``AIStoreIOBackend.open(..., "rb")`` path
-      returns a non-seekable stream, which breaks the indexed readers below.
-    """
-    if is_valid_url(str(path)):
-        from lhotse.ais import AISRangeReader
-
-        return AISRangeReader(str(path))
-    if _is_gzip_jsonl(path):
-        # open_best() transparently decompresses .gz; indexed_gzip needs the
-        # compressed bytes and performs its own seeking/decompression.
+    # Local open_best() decompresses gzip. indexed_gzip needs the raw bytes.
+    if _is_gzip_jsonl(path) and not is_valid_url(str(path)):
         return open(path, "rb")
-    return open_best(path, "rb")
+    return open_seekable(path)
 
 
 # ---------------------------------------------------------------------------

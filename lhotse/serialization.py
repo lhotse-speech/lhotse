@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from functools import lru_cache
 from io import BytesIO, StringIO
 from pathlib import Path
-from typing import Any, Dict, Generator, Iterable, List, Optional, Type, Union
+from typing import Any, BinaryIO, Dict, Generator, Iterable, List, Optional, Type, Union
 
 import yaml
 from packaging.version import parse as parse_version
@@ -55,6 +55,18 @@ def open_best(path: Pathlike, mode: str = "r"):
                 f"or {AIS_ENDPOINT_ENVVAR} is not defined."
             )
         raise
+
+
+def open_seekable(path: Pathlike) -> BinaryIO:
+    """Open a binary stream for random access using the selected I/O backend.
+
+    AIStore's sequential reader does not implement seek(). For S3, limit each
+    range request to avoid fetching the rest of an object on every seek.
+    """
+    if not is_valid_url(str(path)):
+        return open_best(path, "rb")
+
+    return get_current_io_backend().open_seekable(str(path))
 
 
 AIS_ENDPOINT_ENVVAR = "AIS_ENDPOINT"
@@ -805,6 +817,14 @@ class IOBackend:
     * `open(identifier: str, mode: str)` which returns a file-like object.
         Must be implemented.
 
+    * `open_seekable(identifier: str)` optionally returns a binary stream
+        supporting seek and tell for remote random access. Defaults to
+        `open(identifier, "rb")`.
+
+    * `supports_range_reads(identifier: str)` indicates that open_seekable()
+        can read bounded byte ranges without downloading the whole object.
+        Defaults to False, even for streams that implement seek().
+
     * `is_applicable(identifier: str) -> bool` returns `True` if a given
         backend can be used for a given identifier. True by default.
 
@@ -833,6 +853,14 @@ class IOBackend:
 
     def open(self, identifier: Pathlike, mode: str):
         raise NotImplementedError()
+
+    def supports_range_reads(self, identifier: str) -> bool:
+        """Can open_seekable() fetch just the requested bytes?"""
+        return False
+
+    def open_seekable(self, identifier: str) -> BinaryIO:
+        """Override when random access needs a different reader from open()."""
+        return self.open(identifier, "rb")
 
     @classmethod
     def is_available(cls) -> bool:
@@ -911,8 +939,46 @@ class GzipIOBackend(IOBackend):
 class SmartOpenIOBackend(IOBackend):
     """Uses `smart_open` library (if installed) to auto-determine how to handle the URI."""
 
+    _RANGE_CHUNK_SIZE = 128 * 1024
+
     def open(self, identifier: Pathlike, mode: str):
         return SmartOpen.open(identifier, mode)
+
+    def supports_range_reads(self, identifier: str) -> bool:
+        params = SmartOpen.transport_params or {}
+        return (
+            identifier.startswith("s3://")
+            and params.get("range_chunk_size", self._RANGE_CHUNK_SIZE) is not None
+            and self._supports_s3_ranges()
+        )
+
+    @staticmethod
+    @lru_cache(maxsize=1)
+    def _supports_s3_ranges() -> bool:
+        # Older smart_open versions issue open-ended GETs on every seek.
+        from inspect import signature
+
+        try:
+            from smart_open import s3
+        except ImportError:
+            return False
+        return (
+            not getattr(s3, "MISSING_DEPS", False)
+            and "range_chunk_size" in signature(s3.open).parameters
+        )
+
+    def open_seekable(self, identifier: str) -> BinaryIO:
+        if SmartOpen.smart_open is None:
+            SmartOpen.setup()
+        params = dict(SmartOpen.transport_params or {})
+        if identifier.startswith("s3://"):
+            params.setdefault("defer_seek", True)
+            params.setdefault("buffer_size", 64 * 1024)
+            params.setdefault("range_chunk_size", self._RANGE_CHUNK_SIZE)
+        # Indexed gzip readers need the raw compressed bytes.
+        return SmartOpen.open(
+            identifier, "rb", transport_params=params, compression="disable"
+        )
 
     @classmethod
     def is_available(cls) -> bool:
@@ -924,6 +990,14 @@ class AIStoreIOBackend(IOBackend):
     Uses `aistore` client (if installed and enabled via AIS_ENDPOINT env var)
     to download data from AIStore if the identifier is a URL/URI.
     """
+
+    def supports_range_reads(self, identifier: str) -> bool:
+        return self.is_applicable(identifier)
+
+    def open_seekable(self, identifier: str) -> BinaryIO:
+        from lhotse.ais import AISRangeReader
+
+        return AISRangeReader(identifier)
 
     def open(self, identifier: str, mode: str):
         client, version = get_aistore_client()
@@ -1088,13 +1162,35 @@ class CompositeIOBackend(IOBackend):
         self.backends = backends
 
     def open(self, identifier: Pathlike, mode: str):
+        return self.backend_for(identifier).open(identifier, mode)
+
+    def supports_range_reads(self, identifier: str) -> bool:
+        try:
+            backend = self._seekable_backend_for(identifier)
+        except RuntimeError:
+            # open_best() will report missing URL dependencies on the normal read path.
+            return False
+        return backend.supports_range_reads(identifier)
+
+    def open_seekable(self, identifier: str) -> BinaryIO:
+        return self._seekable_backend_for(identifier).open_seekable(identifier)
+
+    def _seekable_backend_for(self, identifier: str) -> IOBackend:
+        # An explicit ais:// URI selects AIStore even when the SDK is only
+        # configured in the worker that performs the first read.
+        if identifier.startswith("ais://"):
+            return AIStoreIOBackend()
+        return self.backend_for(identifier)
+
+    def backend_for(self, identifier: Pathlike) -> IOBackend:
+        """Resolve a path without opening or reading the object."""
         for b in self.backends:
             if b.handles_special_case(identifier):
-                return b.open(identifier, mode)
+                return b
 
         for b in self.backends:
             if b.is_applicable(identifier):
-                return b.open(identifier, mode)
+                return b
 
         raise RuntimeError(
             f"Couldn't find a suitable IOBackend for input '{identifier}'"
@@ -1134,8 +1230,10 @@ def io_backend(backend: Union["IOBackend", str]) -> Generator["IOBackend", None,
     """
     previous = get_current_io_backend()
     b = set_current_io_backend(backend)
-    yield b
-    set_current_io_backend(previous)
+    try:
+        yield b
+    finally:
+        set_current_io_backend(previous)
 
 
 def get_current_io_backend() -> "IOBackend":

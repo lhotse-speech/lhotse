@@ -12,7 +12,8 @@ Reused by:
 
 * :class:`lhotse.indexing.IndexedJsonlReader` and
   :class:`lhotse.indexing.IndexedTarMemberReader` (via
-  :func:`lhotse.indexing._open_for_indexed_read`).
+  :func:`lhotse.serialization.open_seekable`).
+* URL-backed audio and lazy Shar pointers using the AIStore backend.
 * ``NeMo`` ``nemo.collections.common.data.lhotse.indexed_adapters`` (it imports
   :class:`AISRangeReader` from here so the two libraries don't drift).
 """

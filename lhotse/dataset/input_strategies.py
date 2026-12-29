@@ -245,7 +245,8 @@ class AudioSamples(BatchIO):
         :param executor_type: the type of executor used for parallel audio reads
             (only relevant when ``num_workers>0``).
         :param use_batch_loader: When ``True``, enables batch loading of audio data from AIStore.
-            This allows all audio samples in the batch to be fetched in a single request for increased efficiency.
+            Whole recordings and archive members are batched. For partial reads of
+            range-readable objects, the decoder fetches the required bytes directly.
             Requires the input CutSet to be eager (not lazy).
         :param ais_force_individual: only meaningful when ``use_batch_loader=True``. When
             ``True``, the underlying :class:`~lhotse.ais.AISBatchLoader` skips the MOSS
@@ -284,13 +285,11 @@ class AudioSamples(BatchIO):
         :return: a tensor with collated audio samples, and a tensor of ``num_samples`` of each cut before padding.
 
         .. note::
-            When AIStore batch loading is enabled (`use_batch_loader=True`), the audio data
-            will be fetched from AIStore using a single batch request before collation.
+            When AIStore batch loading is enabled (``use_batch_loader=True``), eligible
+            data is fetched from AIStore in a single batch request before collation.
             The input CutSet must be eager (not lazy).
         """
-        # If AIStore batch loading is enabled, fetch all data in one batch request
         if self.use_batch_loader and self.ais_batch_loader is not None:
-            # Load all data from AIStore in a single batch request
             cuts = self.ais_batch_loader(cuts)
         return collate_audio(
             cuts,
