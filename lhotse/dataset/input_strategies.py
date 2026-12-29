@@ -245,7 +245,8 @@ class AudioSamples(BatchIO):
         :param executor_type: the type of executor used for parallel audio reads
             (only relevant when ``num_workers>0``).
         :param use_batch_loader: When ``True``, enables batch loading of audio data from AIStore.
-            This allows all audio samples in the batch to be fetched in a single request for increased efficiency.
+            With ``LHOTSE_AUDIO_RANGE_READS=1``, URL audio is left for the decoder
+            so that a short cut does not trigger a whole-object download.
             Requires the input CutSet to be eager (not lazy).
         :param ais_force_individual: only meaningful when ``use_batch_loader=True``. When
             ``True``, the underlying :class:`~lhotse.ais.AISBatchLoader` skips the MOSS
@@ -284,28 +285,19 @@ class AudioSamples(BatchIO):
         :return: a tensor with collated audio samples, and a tensor of ``num_samples`` of each cut before padding.
 
         .. note::
-            When AIStore batch loading is enabled (`use_batch_loader=True`), the audio data
-            will be fetched from AIStore using a single batch request before collation.
+            When AIStore batch loading is enabled (``use_batch_loader=True``), eligible
+            data is fetched from AIStore in a single batch request before collation.
             The input CutSet must be eager (not lazy).
         """
-        # If AIStore batch loading is enabled, fetch all data in one batch request
         if self.use_batch_loader and self.ais_batch_loader is not None:
-            # Load all data from AIStore in a single batch request
             cuts = self.ais_batch_loader(cuts)
-        from contextlib import nullcontext
-
-        from lhotse.audio.seekable import audio_read_batch
-
-        with audio_read_batch() if self.num_workers == 0 else nullcontext():
-            return collate_audio(
-                cuts,
-                executor=_get_executor(
-                    self.num_workers, executor_type=self._executor_type
-                ),
-                fault_tolerant=self.fault_tolerant,
-                recording_field=recording_field,
-                mono_downmix=self.mono_downmix,
-            )
+        return collate_audio(
+            cuts,
+            executor=_get_executor(self.num_workers, executor_type=self._executor_type),
+            fault_tolerant=self.fault_tolerant,
+            recording_field=recording_field,
+            mono_downmix=self.mono_downmix,
+        )
 
     def supervision_intervals(self, cuts: CutSet) -> Dict[str, torch.Tensor]:
         """

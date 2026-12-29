@@ -7,6 +7,7 @@ from typing import Any, Optional
 logger = logging.getLogger(__name__)
 
 from lhotse.array import Array, TemporalArray
+from lhotse.audio.range_reader import audio_range_reads_enabled
 from lhotse.audio.recording import Recording
 from lhotse.audio.source import resolve_s3_to_local_mirror
 from lhotse.cut import CutSet
@@ -541,7 +542,11 @@ class AISBatchLoader:
             for _, manifest in cut.iter_data():
                 if isinstance(manifest, Recording):
                     for source in manifest.sources:
-                        if source.type == "url" and is_valid_url(source.source):
+                        if (
+                            source.type == "url"
+                            and not audio_range_reads_enabled()
+                            and is_valid_url(source.source)
+                        ):
                             source_uri = str(source.source)
                             if resolve_s3_to_local_mirror(source_uri) == source_uri:
                                 return True
@@ -590,7 +595,7 @@ class AISBatchLoader:
         """
         if isinstance(manifest, Recording):
             for source in manifest.sources:
-                if source.type == "url":
+                if source.type == "url" and not audio_range_reads_enabled():
                     source_uri = str(source.source)
                     resolved = resolve_s3_to_local_mirror(source_uri)
                     if resolved != source_uri:

@@ -21,6 +21,7 @@ from lhotse.augmentation import (
     Clipping,
     Compress,
     DereverbWPE,
+    Downmix,
     LoudnessNormalization,
     Narrowband,
     Resample,
@@ -43,6 +44,7 @@ from lhotse.utils import (
 )
 
 Channels = Union[int, List[int]]
+_TransformStep = tuple[AudioTransform, int, Optional[slice]]
 
 
 @dataclass
@@ -330,7 +332,7 @@ class Recording:
                 AudioSource(
                     type="memory",
                     channels=old_source.channels,
-                    source=open(old_source.source, "rb").read(),
+                    source=old_source._read_bytes(),
                 )
                 for old_source in self.sources
             ]
@@ -396,8 +398,8 @@ class Recording:
 
         :param channels: int or iterable of ints, a subset of channel IDs to read (reads all by default).
         :param offset: seconds, where to start reading the audio (at offset 0 by default).
-            Note that it is only efficient for local filesystem files, i.e. URLs and commands will read
-            all the samples first and discard the unneeded ones afterwards.
+            For remote audio, set LHOTSE_AUDIO_RANGE_READS=1 to let the
+            decoder read byte ranges on backends supporting random access.
         :param duration: seconds, indicates the total audio time to read (starting from ``offset``).
         :return: a numpy array of audio samples with shape ``(num_channels, num_samples)``.
         """
@@ -411,61 +413,14 @@ class Recording:
         # if duration is very close to full recording,
         # just read everything, and we'll discard some samples at the end.
         orig_duration = duration
-        if (
-            duration is not None
-            and isclose(duration, self.duration, abs_tol=1e-3)
-            and not any(src.type == "seekable" for src in self.sources)
-        ):
+        if duration is not None and isclose(duration, self.duration, abs_tol=1e-3):
             duration = None
 
-        if channels is None:
-            channels = SetContainingAnything()
-        else:
-            channels = frozenset([channels] if isinstance(channels, int) else channels)
-            recording_channels = frozenset(self.channel_ids)
-            assert channels.issubset(recording_channels), (
-                "Requested to load audio from a channel "
-                "that does not exist in the recording: "
-                f"(recording channels: {recording_channels} -- "
-                f"requested channels: {channels})"
-            )
+        channels, transforms = self._source_channels_and_transforms(channels)
 
-        transforms = [
-            tnfm if isinstance(tnfm, AudioTransform) else AudioTransform.from_dict(tnfm)
-            for tnfm in self.transforms or []
-        ]
-
-        # Do a "backward pass" over data augmentation transforms to get the
-        # offset and duration for loading a piece of the original audio.
-        offset_aug, duration_aug = offset, duration
-        for tfn in reversed(transforms):
-            offset_aug, duration_aug = tfn.reverse_timestamps(
-                offset=offset_aug,
-                duration=duration_aug,
-                sampling_rate=self.sampling_rate,
-            )
-
-        # Align the resampler phase to the parent clock, with filter context
-        # on both sides. Do not change the semantics of legacy or augmented cuts.
-        native_rate = next(
-            (t.source_sampling_rate for t in transforms if isinstance(t, Resample)),
-            self.sampling_rate,
+        offset_aug, duration_aug, steps = self._prepare_audio_transforms(
+            transforms, offset=offset, duration=duration
         )
-        trim = None
-        if (
-            len(transforms) == 1
-            and isinstance(transforms[0], Resample)
-            and all(source.type == "seekable" for source in self.sources)
-        ):
-            from lhotse.audio.seekable import resampling_window
-
-            offset_aug, duration_aug, trim = resampling_window(
-                offset,
-                duration,
-                self.num_samples,
-                self.sampling_rate,
-                native_rate,
-            )
 
         samples_per_source = []
         for source in self.sources:
@@ -476,7 +431,6 @@ class Recording:
                 offset=offset_aug,
                 duration=duration_aug,
                 force_opus_sampling_rate=self.sampling_rate,
-                expected_sampling_rate=native_rate,
             )
 
             # Case: two-channel audio file but only one channel requested
@@ -491,14 +445,10 @@ class Recording:
         # Stack all the samples from all the sources into a single array.
         audio = self._stack_audio_channels(samples_per_source)
 
-        # We'll apply the transforms now (if any).
-        for tfn in transforms:
-            audio = tfn(audio, self.sampling_rate)
-
-        if trim is not None:
-            audio = audio[:, trim]
-            if audio.shape[-1] != trim.stop - trim.start:
-                raise DurationMismatchError("Incomplete resampled audio interval")
+        for transform, input_rate, trim in steps:
+            audio = transform(audio, input_rate)
+            if trim is not None:
+                audio = audio[:, trim]
 
         if self.has_video:
             # It's possible the audio and video durations are quite mismatched.
@@ -576,22 +526,7 @@ class Recording:
         if duration is not None and isclose(duration, self.duration, abs_tol=1e-3):
             duration = None
 
-        if channels is None:
-            channels = SetContainingAnything()
-        else:
-            channels = frozenset([channels] if isinstance(channels, int) else channels)
-            recording_channels = frozenset(self.channel_ids)
-            assert channels.issubset(recording_channels), (
-                "Requested to load audio from a channel "
-                "that does not exist in the recording: "
-                f"(recording channels: {recording_channels} -- "
-                f"requested channels: {channels})"
-            )
-
-        transforms = [
-            tnfm if isinstance(tnfm, AudioTransform) else AudioTransform.from_dict(tnfm)
-            for tnfm in self.transforms or []
-        ]
+        channels, transforms = self._source_channels_and_transforms(channels)
 
         # Do a "backward pass" over data augmentation transforms to get the
         # offset and duration for loading a piece of the original audio.
@@ -665,6 +600,59 @@ class Recording:
             from IPython.display import Video
 
             return Video(filename=self._video_source.source)
+
+    def _source_channels_and_transforms(
+        self, channels: Optional[Channels]
+    ) -> tuple[Union[frozenset[int], SetContainingAnything], list[AudioTransform]]:
+        if channels is None:
+            channels = SetContainingAnything()
+        else:
+            channels = frozenset([channels] if isinstance(channels, int) else channels)
+            recording_channels = frozenset(self.channel_ids)
+            assert channels.issubset(recording_channels), (
+                "Requested to load audio from a channel "
+                "that does not exist in the recording: "
+                f"(recording channels: {recording_channels} -- "
+                f"requested channels: {channels})"
+            )
+
+        transforms = [
+            tnfm if isinstance(tnfm, AudioTransform) else AudioTransform.from_dict(tnfm)
+            for tnfm in self.transforms or []
+        ]
+
+        # Channel selection refers to the output. Downmix needs every input.
+        if any(isinstance(t, Downmix) for t in transforms):
+            channels = SetContainingAnything()
+        return channels, transforms
+
+    def _prepare_audio_transforms(
+        self,
+        transforms: list[AudioTransform],
+        offset: Seconds,
+        duration: Optional[Seconds],
+    ) -> tuple[Seconds, Optional[Seconds], list[_TransformStep]]:
+        """Trace the requested interval back to the source, retaining each transform's input rate."""
+        rate = self.sampling_rate
+        total = self.duration
+        steps = []
+        for transform in reversed(transforms):
+            trim = None
+            if isinstance(transform, Resample):
+                if offset or duration is not None:
+                    offset, duration, trim = transform.read_window(
+                        offset, duration, total
+                    )
+                rate = transform.source_sampling_rate
+            else:
+                offset, duration = transform.reverse_timestamps(
+                    offset=offset, duration=duration, sampling_rate=rate
+                )
+                if isinstance(transform, (Speed, Tempo)):
+                    total *= transform.factor
+            steps.append((transform, rate, trim))
+        steps.reverse()
+        return offset, duration, steps
 
     def _stack_audio_channels(self, samples_per_source: List[np.ndarray]) -> np.ndarray:
         # There may be a mismatch in the number of samples between different channels. We
@@ -932,6 +920,16 @@ class Recording:
             id=f"{self.id}_rvb" if affix_id else self.id,
             channel_ids=new_channel_ids,
             transforms=transforms,
+        )
+
+    def to_mono(self) -> "Recording":
+        """Return a copy that lazily averages all channels before track mixing."""
+        if self.num_channels == 1:
+            return fastcopy(self)
+        return fastcopy(
+            self,
+            channel_ids=[0],
+            transforms=(self.transforms or []) + [Downmix()],
         )
 
     def resample(self, sampling_rate: int) -> "Recording":

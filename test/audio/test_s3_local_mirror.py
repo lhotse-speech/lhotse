@@ -59,7 +59,8 @@ def test_resolve_s3_tar_member_to_local_mirror(tmp_path, monkeypatch):
     assert resolve_s3_to_local_mirror(source_uri) == f"{archive}/nested/member.wav"
 
     source = AudioSource(type="url", channels=[0], source=source_uri)
-    assert source._prepare_for_reading(0.0, None).read() == payload
+    with source._open_for_reading(0.0, None) as stream:
+        assert stream.read() == payload
 
 
 def test_resolve_s3_keeps_uri_when_object_is_missing(tmp_path, monkeypatch):

@@ -4,6 +4,7 @@ import typing
 import warnings
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP
+from math import ceil, gcd
 from typing import Dict, List, Literal, Optional, Tuple
 
 import numpy as np
@@ -123,6 +124,39 @@ class Resample(AudioTransform):
             samples = torch.from_numpy(samples)
         augmented = self.resampler(samples)
         return augmented.numpy()
+
+    def read_window(
+        self, offset: Seconds, duration: Optional[Seconds], recording_duration: Seconds
+    ) -> tuple[Seconds, Optional[Seconds], slice]:
+        """Include filter context and return the output slice for a partial read.
+
+        Starting at a time representable on both sample grids preserves the
+        phase of a full-recording resample. Trim the context immediately after
+        this transform, before any subsequent augmentation.
+        """
+        src, dst = self.source_sampling_rate, self.target_sampling_rate
+        first = compute_num_samples(offset, dst)
+        if src == dst:
+            return offset, duration, slice(None)
+        period = dst // gcd(src, dst)
+        # The sinc kernel exposes its half-width in input samples. For SoX's
+        # very high quality filter, reserve 1024 samples at the lower rate.
+        resampler = self.resampler
+        if resampler is None:
+            guard = ceil(1024 * dst / min(src, dst))
+        else:
+            guard = ceil(resampler.width * dst / src)
+        left = max(0, (first - guard) // period * period)
+        start = first - left
+        if duration is None:
+            return left / dst, None, slice(start, None)
+        stop = start + compute_num_samples(duration, dst)
+        length = (stop + guard) / dst
+        # At EOF let the decoder read to the end. Rounding start and length
+        # independently may put the requested end one output sample past it.
+        if (left + stop + guard) / dst >= recording_duration:
+            length = None
+        return left / dst, length, slice(start, stop)
 
     def reverse_timestamps(
         self, offset: Seconds, duration: Optional[Seconds], sampling_rate: int

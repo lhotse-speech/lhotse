@@ -1,11 +1,12 @@
 import io
 import os
 import warnings
+from contextlib import contextmanager
 from dataclasses import dataclass
 from io import BytesIO, FileIO
 from pathlib import Path, PurePosixPath
 from subprocess import PIPE, run
-from typing import List, Optional, Tuple, Union
+from typing import Iterator, List, Optional, Tuple, Union
 from urllib.parse import unquote, urlsplit
 
 import numpy as np
@@ -16,6 +17,11 @@ from lhotse.audio.backend import (
     read_audio,
     torchaudio_ffmpeg_backend_available,
     torchcodec_load_video,
+)
+from lhotse.audio.range_reader import (
+    CachedRangeReader,
+    audio_range_reads_enabled,
+    open_audio_range,
 )
 from lhotse.audio.utils import (
     AudioLoadingError,
@@ -33,19 +39,20 @@ from lhotse.utils import (
     compute_num_samples,
     fastcopy,
     is_torchcodec_available,
+    is_valid_url,
 )
 
-PathOrFilelike = Union[str, BytesIO, FileIO]
+PathOrFilelike = Union[str, BytesIO, FileIO, CachedRangeReader]
 
 
 _S3_LOCAL_MIRROR_ROOTS_ENV = "LHOTSE_S3_LOCAL_MIRROR_ROOTS"
 _TAR_ARCHIVE_SUFFIXES = (".tar.gz", ".tar.bz2", ".tar.xz", ".tar")
 
 
-def resolve_s3_to_local_mirror(source: str, *, roots: Optional[str] = None) -> str:
+def resolve_s3_to_local_mirror(source: str) -> str:
     """Resolve an S3 URI through an optional path-preserving local mirror.
 
-    Unless supplied explicitly, mirror roots are read from ``LHOTSE_S3_LOCAL_MIRROR_ROOTS`` and searched
+    Mirror roots are read from ``LHOTSE_S3_LOCAL_MIRROR_ROOTS`` and searched
     in order. Each root must use the layout ``<root>/<bucket>/<key>``. For an
     archive-member URI such as ``s3://bucket/a.tar/member.wav``, only the
     archive itself must exist.
@@ -53,8 +60,7 @@ def resolve_s3_to_local_mirror(source: str, *, roots: Optional[str] = None) -> s
     The input is returned unchanged when mirroring is not configured, the input
     is not an S3 URI, or no mirror contains the referenced file.
     """
-    if roots is None:
-        roots = os.environ.get(_S3_LOCAL_MIRROR_ROOTS_ENV)
+    roots = os.environ.get(_S3_LOCAL_MIRROR_ROOTS_ENV)
     if not roots or not source.startswith("s3://"):
         return source
 
@@ -93,7 +99,6 @@ class AudioSource:
     """
     The type of audio source. Supported types are:
     - 'file' (supports most standard audio encodings, possibly multi-channel)
-    - 'seekable' (a local path or range-readable URL with native audio metadata)
     - 'command' [unix pipe] (supports most standard audio encodings, possibly multi-channel)
     - 'url' (any URL type that is supported by "smart_open" library, e.g. http/https/s3/gcp/azure/etc.)
     - 'memory' (any format, read from a binary string attached to 'source' member of AudioSource)
@@ -118,9 +123,6 @@ class AudioSource:
     Optional information about the video contained in this source, if any.
     """
 
-    downmix_channels: Optional[int] = None
-    """For seekable sources, average this many native channels into one on read."""
-
     @property
     def has_video(self) -> bool:
         return self.video is not None
@@ -134,7 +136,6 @@ class AudioSource:
         offset: Seconds = 0.0,
         duration: Optional[Seconds] = None,
         force_opus_sampling_rate: Optional[int] = None,
-        expected_sampling_rate: Optional[int] = None,
     ) -> np.ndarray:
         """
         Load the AudioSource (from files, commands, or URLs) with soundfile,
@@ -145,32 +146,10 @@ class AudioSource:
         Note: The elements in the returned array are in the range [-1.0, 1.0]
         and are of dtype `np.float32`.
 
-        :param expected_sampling_rate: Verify the native sample rate of a seekable source.
         :param force_opus_sampling_rate: This parameter is only used when we detect an OPUS file.
             It will tell ffmpeg to resample OPUS to this sampling rate.
         """
-        if self.type == "seekable":
-            from lhotse.audio.seekable import load_seekable_audio
-
-            samples, sampling_rate = load_seekable_audio(self.source, offset, duration)
-            if (
-                expected_sampling_rate is not None
-                and sampling_rate != expected_sampling_rate
-            ):
-                raise AudioLoadingError("Source sampling rate changed")
-            if self.downmix_channels is not None:
-                if samples.shape[0] != self.downmix_channels or len(self.channels) != 1:
-                    raise AudioLoadingError("Invalid channel count for downmix")
-                samples = samples.mean(axis=0, keepdims=True)
-            if samples.shape[0] != len(self.channels):
-                raise AudioLoadingError("Source channel count changed")
-            if duration is not None and samples.shape[-1] != compute_num_samples(
-                duration, sampling_rate
-            ):
-                raise DurationMismatchError(f"Short seekable audio read at {offset}s")
-        else:
-            source = self._prepare_for_reading(offset=offset, duration=duration)
-
+        with self._open_for_reading(offset=offset, duration=duration) as source:
             samples, sampling_rate = read_audio(
                 source,
                 offset=offset,
@@ -348,12 +327,13 @@ class AudioSource:
             f"source='{self.source if isinstance(self.source, str) else '<binary-data>'}')"
         )
 
-    def _prepare_for_reading(
+    @contextmanager
+    def _open_for_reading(
         self, offset: Seconds, duration: Optional[Seconds]
-    ) -> PathOrFilelike:
+    ) -> Iterator[PathOrFilelike]:
         """
         Validates `self.type` and prepares the actual source for audio reading.
-        Returns either a path or a file-like object opened in binary mode,
+        Yields either a path or a file-like object opened in binary mode,
         that can be handled by :func:`lhotse.audio.backend.read_audio`.
         """
         assert self.type in (
@@ -389,20 +369,35 @@ class AudioSource:
 
             source = resolve_s3_to_local_mirror(str(source))
 
-            if offset != 0.0 or duration is not None and not AudioCache.enabled():
+            partial = offset != 0.0 or duration is not None
+            if partial and audio_range_reads_enabled():
+                if is_valid_url(source):
+                    with open_audio_range(source) as reader:
+                        yield reader
+                    return
+                # A mirror can be passed directly to the decoder.
+                if Path(source).is_file():
+                    yield source
+                    return
+
+            if partial and not AudioCache.enabled():
                 warnings.warn(
-                    "You requested a subset of a recording that is read from URL. "
-                    "Expect large I/O overhead if you are going to read many chunks like these, "
-                    "since every time we will download the whole file rather than its subset."
-                    "You can use `lhotse.set_caching_enabled(True)` to mitigate the overhead."
+                    "Reading an audio subset from a URL downloads the entire file. "
+                    "For range-readable objects set LHOTSE_AUDIO_RANGE_READS=1, "
+                    "or use lhotse.set_caching_enabled(True) to cache the file."
                 )
 
             # Let's assume 'self.source' is url to unchangeable file,
             # never a microphone-stream or a live-stream.
             audio_bytes = AudioCache.try_cache(self.source)
             if not audio_bytes:
-                with open_best(source, "rb") as f:
-                    audio_bytes = f.read()
+                try:
+                    with open_best(source, "rb") as f:
+                        audio_bytes = f.read()
+                except (OSError, ValueError) as exc:
+                    raise AudioLoadingError(
+                        f"Failed to read audio from {source}: {exc}"
+                    ) from exc
                 AudioCache.add_to_cache(self.source, audio_bytes)
             source = BytesIO(audio_bytes)
 
@@ -431,14 +426,21 @@ class AudioSource:
                 AudioCache.add_to_cache(self.source, audio_bytes)
             source = BytesIO(audio_bytes)
 
-        return source
+        yield source
+
+    def _read_bytes(self) -> bytes:
+        """Return the encoded audio without applying recording transforms."""
+        with self._open_for_reading(offset=0, duration=None) as source:
+            if isinstance(source, (str, Path)):
+                return Path(source).read_bytes()
+            return source.read()
 
     def _get_format(self) -> str:
         """Get format for the audio source.
         If using 'file' or 'url' types, the format is inferred from the file extension, as in soundfile.
         If using 'memory' or 'shar_ptr' types, the format is inferred from the binary data.
         """
-        if self.type in ("file", "url", "seekable"):
+        if self.type in ("file", "url"):
             # Resolve audio format based on the filename
             format = os.path.splitext(self.source)[-1][1:]
             return format.lower()

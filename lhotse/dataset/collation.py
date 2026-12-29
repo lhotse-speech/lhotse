@@ -10,6 +10,7 @@ from torch.nn import CrossEntropyLoss
 
 from lhotse import CutSet, Recording
 from lhotse.audio import suppress_audio_loading_errors
+from lhotse.audio.range_reader import audio_read_cache
 from lhotse.audio.utils import suppress_video_loading_errors
 from lhotse.cut import Cut, MixedCut
 from lhotse.utils import DEFAULT_PADDING_VALUE, compute_num_samples
@@ -204,13 +205,14 @@ def collate_audio(
     )
 
     # Note: returned "cuts" may be a subset of the original "cuts" if fault_tolerant=True.
-    audios, cuts, sample_counts = read_audio_from_cuts(
-        cuts,
-        executor,
-        suppress_errors=fault_tolerant,
-        recording_field=recording_field,
-        filter_aux_iter=sample_counts,
-    )
+    with audio_read_cache(enabled=executor is None):
+        audios, cuts, sample_counts = read_audio_from_cuts(
+            cuts,
+            executor,
+            suppress_errors=fault_tolerant,
+            recording_field=recording_field,
+            filter_aux_iter=sample_counts,
+        )
 
     if mono_downmix is None:
         # Auto-detect: use False semantics only when every audio is multichannel

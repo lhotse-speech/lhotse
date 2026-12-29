@@ -179,6 +179,8 @@ def libsox_rate(
     if audio.ndim != 1 or audio.dtype != np.float32:
         raise ValueError("Audio must be a 1D float32 numpy array.")
 
+    # libsox reads contiguous bytes. A channel from interleaved audio is a strided view.
+    audio = np.ascontiguousarray(audio)
     in_ft = None
     out_ft = None
     chain = None
