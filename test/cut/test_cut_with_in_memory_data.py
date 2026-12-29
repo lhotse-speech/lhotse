@@ -12,11 +12,13 @@ from lhotse.utils import compute_num_frames
 from lhotse.utils import nullcontext as does_not_raise
 
 
-def test_features_move_to_memory():
+@pytest.mark.parametrize("start", [0.0, 5.0])
+def test_features_move_to_memory(start):
     path = "test/fixtures/libri/cuts.json"
     cut = CutSet.from_file(path)[0]
     feats = cut.features
     assert feats is not None
+    feats.start = start
 
     arr = feats.load()
 
@@ -24,7 +26,29 @@ def test_features_move_to_memory():
 
     arr_mem = feats_mem.load()
 
+    assert feats.start == start
+    assert feats_mem.start == 0.0
+    assert feats_mem.duration == feats.duration
+    assert arr_mem.dtype == arr.dtype
     np.testing.assert_equal(arr, arr_mem)
+
+
+@pytest.mark.parametrize("duration", [None, 1.0])
+def test_temporal_array_move_to_memory_from_manifest_start(tmp_path, duration):
+    arr = np.arange(10, dtype=np.int16)
+    with NumpyFilesWriter(tmp_path) as writer:
+        manifest = writer.store_array(
+            key="dummy-key", value=arr, frame_shift=0.5, temporal_dim=0, start=5.0
+        )
+
+    moved = manifest.move_to_memory(duration=duration)
+    expected = arr if duration is None else arr[:2]
+    assert manifest.start == 5.0
+    assert moved.start == 0.0
+    assert moved.num_frames == len(expected)
+    restored = moved.load()
+    assert restored.dtype == arr.dtype
+    np.testing.assert_equal(restored, expected)
 
 
 def test_cut_with_features_move_to_memory():

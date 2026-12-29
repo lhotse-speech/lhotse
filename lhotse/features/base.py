@@ -526,10 +526,14 @@ class Features:
 
     def move_to_memory(
         self,
-        start: Seconds = 0,
+        start: Optional[Seconds] = None,
         duration: Optional[Seconds] = None,
         lilcom: bool = False,
     ) -> "Features":
+        """
+        Copy data to memory starting at ``start`` or, by default, at the manifest's
+        start time. The copied data has a time origin of zero.
+        """
         from lhotse.features.io import get_memory_writer
 
         if self.storage_type in ("memory_lilcom", "memory_writer"):
@@ -543,11 +547,6 @@ class Features:
         data = writer.write("", arr)  # key is ignored by in memory writers
         return fastcopy(
             self,
-            # note: to understand why start is set to zero here, consider two cases:
-            # 1) this method moves the whole array to memory => the start was 0 anyway
-            # 2) this method moves a subset of the array to memory => the manifest is
-            #    now relative to the start of that subset, and since it describes the
-            #    whole subset, start=0 and duration=self.duration
             start=0.0,
             duration=ifnone(duration, self.duration),
             num_frames=arr.shape[0],
