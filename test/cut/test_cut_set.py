@@ -722,6 +722,30 @@ def test_compute_and_store_features_lazy(nj):
             assert all(c.has_features for c in with_feats)
 
 
+@pytest.mark.parametrize(
+    "transform",
+    [
+        lambda cs: cs.trim_to_supervisions(),
+        lambda cs: cs.filter(lambda c: c.duration > 0),
+    ],
+)
+def test_compute_and_store_features_lazy_unsized(transform):
+    eager_cuts = CutSet.from_json("test/fixtures/libri/cuts.json")
+    with as_lazy(eager_cuts) as lazy_cuts:
+        unsized_cuts = transform(lazy_cuts)
+        with pytest.raises(TypeError):
+            len(unsized_cuts)
+        fbank = Fbank()
+        with TemporaryDirectory() as d:
+            with_feats = unsized_cuts.compute_and_store_features(
+                fbank, d, num_jobs=1, progress_bar=True
+            )
+            expected_ids = {c.id for c in unsized_cuts}
+            assert len(with_feats) == len(expected_ids)
+            assert set(with_feats.ids) == expected_ids
+            assert all(c.has_features for c in with_feats)
+
+
 def test_modify_ids(cut_set_with_mixed_cut):
     cut_set = cut_set_with_mixed_cut.modify_ids(lambda cut_id: f"{cut_id}_suffix")
     for ref_cut, mod_cut in zip(cut_set_with_mixed_cut, cut_set):
