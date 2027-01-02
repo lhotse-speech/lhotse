@@ -1,8 +1,17 @@
 import pytest
 
-from lhotse import Features, FeatureSet, RecordingSet, SupervisionSet, validate
+from lhotse import (
+    Features,
+    FeatureSet,
+    RecordingSet,
+    SupervisionSegment,
+    SupervisionSet,
+    fix_manifests,
+    validate,
+    validate_recordings_and_supervisions,
+)
 from lhotse.qa import remove_missing_recordings_and_supervisions, validate_features
-from lhotse.testing.dummies import DummyManifest, as_lazy
+from lhotse.testing.dummies import DummyManifest, as_lazy, dummy_recording
 
 
 def test_validate_features_consistent_num_frames_does_not_raise():
@@ -69,3 +78,28 @@ def test_validate_feature_set_runs():
 
 def test_validate_empty_supervision_set_does_not_raise():
     validate(SupervisionSet.from_segments([]))
+
+
+def test_fix_manifests_discards_supervision_starting_at_recording_end():
+    recording = dummy_recording(0, duration=1.0)
+    spans = [
+        ("inside", 0.25, 0.25),
+        ("ends-at-boundary", 0.5, 0.5),
+        ("straddles-boundary", 0.75, 0.5),
+        ("starts-at-boundary", 1.0, 0.25),
+        ("starts-after-boundary", 1.25, 0.25),
+    ]
+    supervisions = SupervisionSet.from_segments(
+        SupervisionSegment(
+            id=name, recording_id=recording.id, start=start, duration=dur
+        )
+        for name, start, dur in spans
+    )
+    recs, sups = fix_manifests(RecordingSet.from_recordings([recording]), supervisions)
+
+    validate_recordings_and_supervisions(recs, sups)
+    assert [(s.id, s.start, s.duration) for s in sups] == [
+        ("inside", 0.25, 0.25),
+        ("ends-at-boundary", 0.5, 0.5),
+        ("straddles-boundary", 0.75, 0.25),
+    ]
